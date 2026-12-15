@@ -1,0 +1,19 @@
+# Brief (kept out of commits)
+The Verified Delivery Harness.md
+
+# Secrets and local state
+.env
+.env.*
+!.env.example
+*.secret
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Python
+__pycache__/
+.venv/
+*.pyc
+.pytest_cache/
