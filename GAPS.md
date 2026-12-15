@@ -26,6 +26,10 @@ Each entry: what, why it matters, status.
 | G15 | One `mold.yaml` per product: a new run overwrites the previous run's mold (each run's conversation log is kept) | Only the last run's mold is on disk | Commit the mold of the marked run |
 | G16 | Decision-engine defaults in code, not yet in the mold: a return with any line that is not Halden Trail's error pays the $8 label once, from its highest-value line; shipping is refunded only with a refund, not with a replacement; within the refund window a customer asking for an exchange gets one; R2 always offers (never issues) credit | Possible outcome misses if the scenario expects otherwise | Check against run 1's debrief; move into the mold if confirmed |
 | G17 | The shipping refund is a separate `refund_shipping` action, because `payments_refund` refuses more than a line's remaining amount | How the world refunds shipping is unknown | Confirm in the contract check / practice copy |
+| G18 | Reader default models (gemini-2.5-flash / gpt-4.1-mini) are assumptions; `READER_MODEL` overrides | The reading step fails if the model name is wrong (tickets then go to a person) | Check with one live call before run 1 |
+| G19 | Items are matched to order lines by name; with one line, that line is the item; no match on a multi-line order asks the customer | A mismatch asks instead of deciding | Watch in run 1 |
+| G20 | `Desk.retry_pending()` (finish deferred work after an outage) exists but nothing calls it on a timer yet | Deferred tickets stay unfinished | Task 5 (background loop) |
+| G21 | R11 hand-offs add an internal note and `with_person`, with no reply to the customer (per SPEC §8) | If the scenario expects an acknowledgement, a miss | Check run 1's debrief |
 | G9 | Wednesday's refund desk is written by Claude Code under a person's direction, not by the harness's agents | Not yet a "dark factory" build | Disclosed; Friday's work |
 
 ## What the harness needs by Friday (not in scope for Wednesday)

@@ -18,7 +18,7 @@ import copy
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -231,11 +231,18 @@ def load_mold(path: Path) -> dict[str, Any]:
 
 def policy_for(mold: dict[str, Any], opened_at: str) -> dict[str, Any]:
     """The policy in force when a ticket was opened: the latest whose effective_from <= opened_at."""
+    opened = parse_time(opened_at)
     chosen = mold["policies"][0]
     for p in mold["policies"][1:]:
-        if p["effective_from"] is not None and p["effective_from"] <= opened_at:
+        if p["effective_from"] is not None and parse_time(p["effective_from"]) <= opened:
             chosen = p
     return chosen
+
+
+def parse_time(value: str) -> datetime:
+    """ISO time to an aware datetime (UTC if no zone is given)."""
+    t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 # ---- what the order worker calls ---------------------------------------------------

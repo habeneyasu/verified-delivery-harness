@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS tickets (
     reading_json    TEXT,                   -- the model's reading, reused for consistency
     decision_json   TEXT,                   -- returned again for re-sent tickets
     policy_version  INTEGER,
+    payload_json    TEXT,                   -- the ticket.created payload, to re-run a deferred ticket
+    virtual_now     TEXT,
     lock_holder     TEXT,
     lock_until      REAL,
     PRIMARY KEY (run_id, ticket_id)
@@ -157,6 +159,11 @@ class Store:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            for column in ("payload_json TEXT", "virtual_now TEXT"):  # databases made before these columns
+                try:
+                    conn.execute(f"ALTER TABLE tickets ADD COLUMN {column}")
+                except sqlite3.OperationalError:
+                    pass
 
     # ---- orders -----------------------------------------------------------
 
@@ -323,3 +330,138 @@ class Store:
         found["args"] = _loads(found.pop("args_json"))
         found["result"] = _loads(found.pop("result_json"))
         return found
+
+    # ---- tickets: lock, reading, decision (SPEC §5, §6) -----------------------------
+
+    def lock_ticket(self, run_id: str, ticket_id: str, holder: str, lease_s: float) -> bool:
+        """Take the per-ticket lock, so two versions never act on one ticket at once."""
+        now = self.clock()
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT lock_holder, lock_until FROM tickets WHERE run_id = ? AND ticket_id = ?", (run_id, ticket_id)
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO tickets (run_id, ticket_id, lock_holder, lock_until) VALUES (?, ?, ?, ?)",
+                    (run_id, ticket_id, holder, now + lease_s),
+                )
+                return True
+            if row["lock_holder"] in (None, holder) or (row["lock_until"] or 0) < now:
+                conn.execute(
+                    "UPDATE tickets SET lock_holder = ?, lock_until = ? WHERE run_id = ? AND ticket_id = ?",
+                    (holder, now + lease_s, run_id, ticket_id),
+                )
+                return True
+            return False
+
+    def unlock_ticket(self, run_id: str, ticket_id: str, holder: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE tickets SET lock_holder = NULL, lock_until = NULL
+                   WHERE run_id = ? AND ticket_id = ? AND lock_holder = ?""",
+                (run_id, ticket_id, holder),
+            )
+
+    def get_ticket(self, run_id: str, ticket_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM tickets WHERE run_id = ? AND ticket_id = ?", (run_id, ticket_id)).fetchone()
+        if row is None:
+            return None
+        found = dict(row)
+        found["reading"] = _loads(found.pop("reading_json"))
+        found["decision"] = _loads(found.pop("decision_json"))
+        return found
+
+    def save_reading(self, run_id: str, ticket_id: str, reading: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE tickets SET reading_json = ? WHERE run_id = ? AND ticket_id = ?",
+                (_dumps(reading), run_id, ticket_id),
+            )
+
+    def save_decision(
+        self, run_id: str, ticket_id: str, decision: dict[str, Any], opened_at: str | None, policy_version: int | None
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE tickets SET decision_json = ?, opened_at = COALESCE(?, opened_at),
+                          policy_version = COALESCE(?, policy_version)
+                   WHERE run_id = ? AND ticket_id = ?""",
+                (_dumps(decision), opened_at, policy_version, run_id, ticket_id),
+            )
+
+    # ---- approvals (SPEC §8: plan saved before the request; claimed once) -------------
+
+    def approval_create(self, run_id: str, ticket_id: str, plan: dict[str, Any], plan_format: int = 1) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO approvals (run_id, ticket_id, plan_json, plan_format, state)
+                   VALUES (?, ?, ?, ?, 'pending') ON CONFLICT (run_id, ticket_id) DO NOTHING""",
+                (run_id, ticket_id, _dumps(plan), plan_format),
+            )
+
+    def approval_attach_id(self, run_id: str, ticket_id: str, approval_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE approvals SET approval_id = ? WHERE run_id = ? AND ticket_id = ? AND approval_id IS NULL",
+                (approval_id, run_id, ticket_id),
+            )
+
+    def approval_get(self, run_id: str, *, approval_id: str | None = None, ticket_id: str | None = None) -> dict[str, Any] | None:
+        col, value = ("approval_id", approval_id) if approval_id is not None else ("ticket_id", ticket_id)
+        with self.connect() as conn:
+            row = conn.execute(f"SELECT * FROM approvals WHERE run_id = ? AND {col} = ?", (run_id, value)).fetchone()
+        if row is None:
+            return None
+        found = dict(row)
+        found["plan"] = _loads(found.pop("plan_json"))
+        found["result"] = _loads(found.pop("result_json"))
+        found["event_ids"] = _loads(found.pop("event_ids_json"))
+        return found
+
+    def approval_claim(self, run_id: str, approval_id: str, event_id: str | None) -> bool:
+        """Claim a pending approval in one statement. False = already claimed (a duplicate event)."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT state, event_ids_json FROM approvals WHERE run_id = ? AND approval_id = ?", (run_id, approval_id)
+            ).fetchone()
+            if row is None:
+                return False
+            events = _loads(row["event_ids_json"]) or []
+            if event_id and event_id not in events:
+                events.append(event_id)
+            claimed = conn.execute(
+                """UPDATE approvals SET state = 'executing', event_ids_json = ?
+                   WHERE run_id = ? AND approval_id = ? AND state = 'pending'""",
+                (_dumps(events), run_id, approval_id),
+            ).rowcount == 1
+            if not claimed:
+                conn.execute(
+                    "UPDATE approvals SET event_ids_json = ? WHERE run_id = ? AND approval_id = ?",
+                    (_dumps(events), run_id, approval_id),
+                )
+            return claimed
+
+    def approval_finish(self, run_id: str, approval_id: str, state: str, result: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE approvals SET state = ?, result_json = ? WHERE run_id = ? AND approval_id = ?",
+                (state, _dumps(result), run_id, approval_id),
+            )
+
+    def save_payload(self, run_id: str, ticket_id: str, payload: Any, virtual_now: str | None) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE tickets SET payload_json = ?, virtual_now = ? WHERE run_id = ? AND ticket_id = ?",
+                (_dumps(payload), virtual_now, run_id, ticket_id),
+            )
+
+    def undecided_tickets(self, run_id: str) -> list[dict[str, Any]]:
+        """Tickets received but not yet decided (deferred during an outage), for a background retry."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT ticket_id, payload_json, virtual_now FROM tickets
+                   WHERE run_id = ? AND decision_json IS NULL AND payload_json IS NOT NULL""",
+                (run_id,),
+            ).fetchall()
+        return [{"ticket_id": r["ticket_id"], "payload": _loads(r["payload_json"]), "virtual_now": r["virtual_now"]} for r in rows]
