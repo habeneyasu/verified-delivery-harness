@@ -21,6 +21,9 @@ Each entry: what, why it matters, status.
 | G10 | The world token is sent as `Authorization: Bearer <token>`; the brief does not say how | Every world call fails if wrong | Confirm in the contract check |
 | G11 | "Retryable" is recognised by text (503, unavailable, timeout) or a transport error | A differently worded outage would not be retried | Confirm the real 503 shape in the contract check |
 | G12 | One short MCP session per world call (an extra round trip each) | Slower bursts | Accepted for Wednesday; reuse sessions if latency shows in the run |
+| G13 | Mold values are read from answers with strict patterns (one clear $, %, day figure, or keyword). An answer worded differently falls back to a marked default | A rule the person stated could be missed (shows as a default in the mold) | Read the mold after run 1; a model-based reader is Friday's work |
+| G14 | Discovery and the mold writer exist but are not yet called by an order worker | No discovery happens in a run yet | Task 5 |
+| G15 | One `mold.yaml` per product: a new run overwrites the previous run's mold (each run's conversation log is kept) | Only the last run's mold is on disk | Commit the mold of the marked run |
 | G9 | Wednesday's refund desk is written by Claude Code under a person's direction, not by the harness's agents | Not yet a "dark factory" build | Disclosed; Friday's work |
 
 ## What the harness needs by Friday (not in scope for Wednesday)

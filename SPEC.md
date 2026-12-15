@@ -338,9 +338,9 @@ Honesty note (goes into CLAIMS.md): the Wednesday refund desk was written by Cla
 **Tuesday (today)**
 1. Front door: signature middleware, describe, submit_order, order_status, deliver (stub), SQLite tables. Tests for the contract.
 2. World client: token guard, retries, idempotency keys, outbox.
-3. Refund desk: the reading step, decision steps, approvals. Offline tests §11.
-4. Versions and switch: app processes, health, blue-green, the switch-under-load test.
-5. Discovery script, mold v1/v2 writer, records.
+3. Discovery script, mold v1/v2 writer, records. (Moved first: conversation → mold → desk. No hand-written mold; the desk reads the mold discovery writes.)
+4. Refund desk, reading the mold: 4a decision engine (rules, amounts, policy by date); 4b reading step, world calls, approvals. Offline tests §11.
+5. Versions and switch: app processes, health, blue-green, the switch-under-load test.
 
 **Wednesday**
 6. Tunnel + registration + contract check (with your go-ahead). Fix what it shows about payload shapes. Repeat until clean.
