@@ -1,4 +1,4 @@
-# First time on a machine: mkdir -p data   (else Docker creates it as root and the DB cannot be written)
+# First time on a machine: mkdir -p data conversations products   (else Docker creates them as root)
 # Run the harness locally:            docker compose up --build -d
 # Run it with the public tunnel too:  docker compose --profile tunnel up --build -d
 # Logs:                               docker compose logs -f
@@ -19,6 +19,8 @@ services:
       - "127.0.0.1:8000:8000"            # reachable from this machine only, not the LAN
     volumes:
       - ./data:/app/data                 # SQLite and the KILL file survive restarts
+      - ./conversations:/app/conversations  # discovery Q&A logs (evidence for the mold)
+      - ./products:/app/products         # molds
     restart: unless-stopped
     stop_grace_period: 35s               # main.py gives in-flight requests 30 s
 

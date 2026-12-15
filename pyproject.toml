@@ -5,6 +5,7 @@ description = "Delivery harness for Sim Hours (Factory contract v1): front door,
 requires-python = ">=3.12"
 dependencies = [
     "mcp==2.3.0",      # MCP server: streamable HTTP, stateless, JSON responses
+    "pyyaml>=6",
     "uvicorn>=0.30",   # ASGI server that runs the front door
 ]
 
