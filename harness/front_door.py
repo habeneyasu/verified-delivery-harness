@@ -210,7 +210,12 @@ def build_app(
         if settings.kill_switch_on():
             result = DeliverResult(request_id=request_id, status="rejected", summary="kill switch is on")
         else:
-            result = await route_delivery(run_id, product_id, request_id, kind, virtual_now, payload)
+            try:
+                result = await route_delivery(run_id, product_id, request_id, kind, virtual_now, payload)
+            except Exception as exc:  # no app could take it: free the claim so a retry starts afresh
+                await asyncio.to_thread(store.release_delivery, run_id, request_id)
+                log.error("deliver %s failed: %s", request_id, exc)
+                raise ToolError(f"delivery not processed: {exc}") from exc
 
         first = await asyncio.to_thread(
             store.finish_delivery, run_id, request_id, result.model_dump(), result.served_by_version
