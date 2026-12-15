@@ -16,7 +16,9 @@ import sys
 import uvicorn
 
 from harness.config import ConfigError, load_settings
+from harness.db import Store
 from harness.front_door import HARNESS_NAME, HARNESS_VERSION, build_app
+from harness.versions import Versions
 
 log = logging.getLogger("harness.main")
 
@@ -39,13 +41,19 @@ def main() -> int:
         settings.db_path,
         "ON" if settings.kill_switch_on() else "off",
     )
-    uvicorn.run(
-        build_app(settings),
-        host="0.0.0.0",
-        port=settings.port,
-        log_level="info",
-        timeout_graceful_shutdown=30,  # on stop, let in-flight deliveries finish
-    )
+    store = Store(settings.db_path)
+    store.init()
+    versions = Versions(store, deadline_s=settings.deliver_deadline_s)
+    try:
+        uvicorn.run(
+            build_app(settings, store, route_delivery=versions.route),
+            host="0.0.0.0",
+            port=settings.port,
+            log_level="info",
+            timeout_graceful_shutdown=30,  # on stop, let in-flight deliveries finish
+        )
+    finally:
+        versions.stop_all()  # app processes stop with the harness
     return 0
 
 

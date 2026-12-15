@@ -159,9 +159,10 @@ class Store:
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
-            for column in ("payload_json TEXT", "virtual_now TEXT"):  # databases made before these columns
-                try:
-                    conn.execute(f"ALTER TABLE tickets ADD COLUMN {column}")
+            for table, column in (("tickets", "payload_json TEXT"), ("tickets", "virtual_now TEXT"),
+                                  ("versions", "order_id TEXT"), ("versions", "mold_path TEXT")):
+                try:  # databases made before these columns
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
                 except sqlite3.OperationalError:
                     pass
 
@@ -465,3 +466,61 @@ class Store:
                 (run_id,),
             ).fetchall()
         return [{"ticket_id": r["ticket_id"], "payload": _loads(r["payload_json"]), "virtual_now": r["virtual_now"]} for r in rows]
+
+    def release_delivery(self, run_id: str, request_id: str) -> None:
+        """Drop an unanswered claim (no app could take it), so Sim Hours' retry is processed afresh."""
+        with self.connect() as conn:
+            conn.execute(
+                "DELETE FROM deliveries WHERE run_id = ? AND request_id = ? AND state = 'in_flight'", (run_id, request_id)
+            )
+
+    # ---- versions (SPEC §6: one live version per product, flipped in one transaction) -----
+
+    def version_add(
+        self, run_id: str, product_id: str, version: str, port: int, order_id: str, mold_path: str,
+        commit_sha: str | None = None, mold_version: int | None = None,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """INSERT INTO versions (run_id, product_id, version, port, order_id, mold_path, commit_sha,
+                                         mold_version, health, is_live, started_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'healthy', 0, ?)
+                   ON CONFLICT (run_id, product_id, version) DO UPDATE SET
+                     port = excluded.port, health = 'healthy', started_at = excluded.started_at, stopped_at = NULL""",
+                (run_id, product_id, version, port, order_id, mold_path, commit_sha, mold_version, self.clock()),
+            )
+
+    def version_set_live(self, run_id: str, product_id: str, version: str) -> str | None:
+        """Make `version` the live one; returns the version that was live before."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT version FROM versions WHERE run_id = ? AND product_id = ? AND is_live = 1", (run_id, product_id)
+            ).fetchone()
+            conn.execute("UPDATE versions SET is_live = 0 WHERE run_id = ? AND product_id = ?", (run_id, product_id))
+            conn.execute(
+                "UPDATE versions SET is_live = 1 WHERE run_id = ? AND product_id = ? AND version = ?",
+                (run_id, product_id, version),
+            )
+            return None if row is None else row["version"]
+
+    def version_get(self, run_id: str, product_id: str, version: str | None = None) -> dict[str, Any] | None:
+        """One version, or the live one when version is None."""
+        with self.connect() as conn:
+            if version is None:
+                row = conn.execute(
+                    "SELECT * FROM versions WHERE run_id = ? AND product_id = ? AND is_live = 1", (run_id, product_id)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM versions WHERE run_id = ? AND product_id = ? AND version = ?",
+                    (run_id, product_id, version),
+                ).fetchone()
+        return None if row is None else dict(row)
+
+    def version_stopped(self, run_id: str, product_id: str, version: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE versions SET health = 'stopped', stopped_at = ?
+                   WHERE run_id = ? AND product_id = ? AND version = ?""",
+                (self.clock(), run_id, product_id, version),
+            )
