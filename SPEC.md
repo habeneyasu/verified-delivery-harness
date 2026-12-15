@@ -71,7 +71,7 @@ One Python process: an MCP server over streamable HTTP at `/mcp`.
 | `order_status` | `state` (queued, discovering, building, testing, deploying, live, failed), `stage`, `note`, `release` | < 5 s |
 | `deliver` | `request_id, status, served_by_version, summary`. §6 | the scenario's deadline: **120 s** for Halden (60 s if a scenario doesn't say) |
 
-- `product_id` = `halden-trail-refunds`. A change order uses the `product_id` it carries.
+- `product_id` = a slug of the client name: `halden-trail` for Halden Trail. A change order uses the `product_id` it carries.
 - `rejected` is returned only for: an unknown `product_id`, a payload we can't read, or the kill switch on. Everything else is `handled` or `deferred`.
 - Tool results are returned as structured content plus the same JSON as text **[default]**; the contract check confirms what Sim Hours reads.
 
@@ -129,7 +129,7 @@ SQLite at `data/harness.db`, WAL mode, `busy_timeout` set (the front door and tw
 1. `view`: virtual time, people, available actions. Tool names are taken from `view`, not assumed.
 2. **Discovery** (§10): ask questions, log them, write mold v1.
 3. **Build:** the refund desk at commit X with mold v1.
-4. **Gate:** the offline test suite (§11) must pass at that commit. Its result is saved to `gate/halden-trail-refunds/v1.json`.
+4. **Gate:** the offline test suite (§11) must pass at that commit. Its result is saved to `gate/halden-trail/v1.json`.
 5. **Practice test:** `practice_reset`, then run E1–E10-style tickets against the practice services with the **factory token**, compare the end state, then `practice_reset` again.
 6. **Deploy:** start the app process with the **app token**, check `/health`, mark it live.
 7. `mark_build_complete(order_id, release{product_id, version: "1", repo_url, commit_sha, notes})`. Append to `RELEASES.md`. The shift starts.
@@ -241,17 +241,17 @@ Plain and short. Name the clauses (e.g. "R1, R5"). Sign "Halden Trail Support". 
 
 ## 10. Discovery and the mold
 
-**Script** (≤ 40 questions in total, each ≤ 500 characters, all logged to `conversations/halden-trail-refunds/<order_id>.jsonl` with persona, question number, question, answer, time):
+**Script** (≤ 40 questions in total, each ≤ 500 characters, all logged to `conversations/halden-trail/<order_id>.jsonl` with persona, question number, question, answer, time):
 - rosa: success measure, what goes to a person (R11).
 - tomas: approval limit and whether it is per refund or per ticket, label fee, shipping refunds, repeat refunds, payment method (R5, R6, R10).
 - ivy: each return rule R1–R4, R7–R9, R12, the reply style, and the edge cases: wrong item, a defective gift, a final-sale item damaged on arrival.
 - sam: test mode, idempotency, approvals channel, 503s, duplicate approval events, the time zone for day counts.
 - Then each person: "Is there anything we haven't asked that would change a decision?"
 
-**Mold** (`products/halden-trail-refunds/mold.yaml`, versioned):
+**Mold** (`products/halden-trail/mold.yaml`, versioned):
 
 ```yaml
-product: halden-trail-refunds
+product: halden-trail
 version: 2
 request: "<client's request text>"
 success: [{metric: routine_closed_without_person, target: ">=70%"}, {metric: policy_breaches, target: 0}]
@@ -302,12 +302,12 @@ Run against a fake world that records every call. All must pass before any live 
 
 | File | Content |
 |---|---|
-| `conversations/halden-trail-refunds/` | Every question and answer |
-| `products/halden-trail-refunds/mold.yaml` | v1 and v2 |
+| `conversations/halden-trail/` | Every question and answer |
+| `products/halden-trail/mold.yaml` | v1 and v2 |
 | `deliveries/<run_id>.jsonl` | Per delivery: request_id, kind, version, status, time, latency, **the trace**: the reading, the rules that fired, every world call with its key and result, model tokens and cost |
-| `gate/halden-trail-refunds/v1.json`, `v2.json` | Test results at the release commit |
+| `gate/halden-trail/v1.json`, `v2.json` | Test results at the release commit |
 | `RELEASES.md` | Version, commit, time, run_id |
-| `ledger/halden-trail-refunds.jsonl` | One row per stage (discovery, build, gate, deploy), with `harness: "claude-code, directed by a person"` for the build |
+| `ledger/halden-trail.jsonl` | One row per stage (discovery, build, gate, deploy), with `harness: "claude-code, directed by a person"` for the build |
 | `GAPS.md` | Everything we know doesn't work or was skipped, and **what the harness needs by Friday**. Started on day one; it becomes part of CLAIMS.md |
 
 Honesty note (goes into CLAIMS.md): the Wednesday refund desk was written by Claude Code under my direction, not by the harness's stage loop.
@@ -326,7 +326,7 @@ Honesty note (goes into CLAIMS.md): the Wednesday refund desk was written by Cla
 ## 14. Open questions
 
 - **Q1. Public https.** ✅ Agreed: **ngrok free static domain** (a fixed address, so we register once).
-- **Q2. Where the Wednesday code lives.** ✅ Agreed: **in this harness repo**, under `products/halden-trail-refunds/`. The release record points to a commit here. A person-made product repo would count against us in the code submission; Friday's harness-made repos are a separate matter.
+- **Q2. Where the Wednesday code lives.** ✅ Agreed: **in this harness repo**, under `products/halden-trail/`. The release record points to a commit here. A person-made product repo would count against us in the code submission; Friday's harness-made repos are a separate matter.
 - **Q3. Reading model.** ✅ Agreed: the order's `model_gateway` if offered, otherwise Gemini free tier from the Week 1 `.env`.
 - **Q4. Defaults to confirm with the client during discovery:** day count in UTC or Denver time (sam); R10 per refund or per ticket (tomas); wrong item, defective gift and final sale damaged on arrival (ivy); R11 injury before R9 (rosa).
 - **Q5. Live calls.** None until you say so. The first will be the contract check, after the offline tests pass.
