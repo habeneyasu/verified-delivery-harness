@@ -1,0 +1,36 @@
+# First time on a machine: mkdir -p data   (else Docker creates it as root and the DB cannot be written)
+# Run the harness locally:            docker compose up --build -d
+# Run it with the public tunnel too:  docker compose --profile tunnel up --build -d
+# Logs:                               docker compose logs -f
+# Kill switch (no restart needed):    touch data/KILL     (remove the file to turn it off)
+#
+# Values come from .env (gitignored). See .env.example.
+
+services:
+  harness:
+    build: .
+    image: verified-delivery-harness:local
+    platform: linux/amd64
+    env_file: .env
+    environment:
+      PORT: "8000"                       # fixed inside the container; the host side is below
+      HARNESS_DB: /app/data/harness.db
+    ports:
+      - "127.0.0.1:8000:8000"            # reachable from this machine only, not the LAN
+    volumes:
+      - ./data:/app/data                 # SQLite and the KILL file survive restarts
+    restart: unless-stopped
+    stop_grace_period: 35s               # main.py gives in-flight requests 30 s
+
+  tunnel:
+    image: ngrok/ngrok:3
+    profiles: ["tunnel"]                 # off unless started with --profile tunnel
+    # PUBLIC_HOST and NGROK_AUTHTOKEN come from .env; without them ngrok exits with an error.
+    # (Not marked required here: compose would then refuse to start the harness alone too.)
+    command: ["http", "--url=https://${PUBLIC_HOST:-}", "harness:8000"]
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    depends_on:
+      harness:
+        condition: service_healthy
+    restart: unless-stopped
