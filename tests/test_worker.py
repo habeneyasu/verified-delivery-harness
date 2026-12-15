@@ -118,6 +118,10 @@ def test_new_product_then_change_goes_live_with_records(env) -> None:
                            "build", "gate", "deploy", "release"]
     rows = [json.loads(line) for line in (tmp / "deliveries/run-1.jsonl").read_text().splitlines()]
     assert [(r["request_id"], r["version"], r["status"]) for r in rows] == [("req-1", "1", "handled"), ("req-2", "2", "handled")]
+    caps = [json.loads(line) for line in (tmp / "captures.jsonl").read_text().splitlines()]
+    assert [c["kind"] for c in caps] == ["world_tools_factory", "world_tools_app", "view"] * 2
+    assert "mark_build_complete" in [t["name"] for t in caps[0]["data"]["result"]]
+    assert "input_schema" in caps[0]["data"]["result"][0]
     releases = (tmp / "RELEASES.md").read_text()
     assert releases.count("| halden-trail | 1 |") == 1 and releases.count("| halden-trail | 2 |") == 1
 
@@ -177,3 +181,13 @@ def test_gate_fails_when_discovery_read_a_value_wrongly(tmp_path: Path) -> None:
     result = gate(tmp_path, "1", path)
     assert not result["passed"]
     assert any("test_e1_" in f for f in result["failures"])
+
+
+def test_captures_never_hold_tokens() -> None:
+    from harness.capture import redact
+
+    found = redact({"world": {"mcp_url": "u", "factory_token": "f", "app_token": "a"},
+                    "model_gateway": {"api_key": "k", "base_url": "b"}, "payload": [{"secret": "s", "text": "hi"}]})
+    assert found == {"world": {"mcp_url": "u", "factory_token": "<redacted>", "app_token": "<redacted>"},
+                     "model_gateway": {"api_key": "<redacted>", "base_url": "b"},
+                     "payload": [{"secret": "<redacted>", "text": "hi"}]}

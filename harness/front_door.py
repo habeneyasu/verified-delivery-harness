@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from harness.capture import capture
 from harness.config import Settings
 from harness.db import Store
 from harness.security import ASGIApp, SignatureMiddleware
@@ -165,6 +166,7 @@ def build_app(
             "virtual_now": virtual_now,
             "model_gateway": model_gateway,
         }
+        capture(settings.db_path.parent, "submit_order", order)
         stored, is_new = await asyncio.to_thread(store.save_order, order, answer.model_dump())
         log.info(
             "submit_order %s run=%s kind=%s product=%s new=%s", order_id, run_id, kind, stored["product_id"], is_new
@@ -190,6 +192,8 @@ def build_app(
         virtual_now: str | None = None,
         payload: Any = None,  # shape differs per scenario; read defensively downstream
     ) -> DeliverResult:
+        capture(settings.db_path.parent, "deliver", {"product_id": product_id, "request_id": request_id, "kind": kind,
+                                                     "virtual_now": virtual_now, "payload": payload})
         run_id = await asyncio.to_thread(store.run_for_product, product_id)
         if run_id is None:
             return DeliverResult(request_id=request_id, status="rejected", summary=f"unknown product {product_id!r}")
