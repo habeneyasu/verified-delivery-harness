@@ -20,6 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from harness.capture import capture
 from harness.config import Settings
 from harness.db import Store
 from harness.front_door import REPO_URL
@@ -80,8 +81,9 @@ class Worker:
 
     async def new_product(self, order: dict[str, Any]) -> None:
         pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
-        script = script_for(pid)
         world = self._factory(order)
+        await self._capture_world(order, world)
+        script = script_for(pid)
         sha = commit_sha()
 
         await self._state(order, "discovering", "discovery: asking the client's people")
@@ -116,8 +118,9 @@ class Worker:
 
     async def change(self, order: dict[str, Any]) -> None:
         pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
-        script = script_for(pid)
         world = self._factory(order)
+        await self._capture_world(order, world)
+        script = script_for(pid)
         sha = commit_sha()
         live = await asyncio.to_thread(self.store.version_get, run, pid)
         if live is None:
@@ -175,6 +178,18 @@ class Worker:
                ok=ok, steps=steps, note=note)
 
     # ---- helpers -----------------------------------------------------------------------
+
+    async def _capture_world(self, order: dict[str, Any], factory: WorldClient) -> None:
+        """Record the world's real shapes (tool schemas per token, `view`) for the contract check. Never fatal."""
+        data_dir = self.settings.db_path.parent
+        app = WorldClient(order["world"], "app", connect=self.connect)
+        for kind, call in (("world_tools_factory", factory.list_tools), ("world_tools_app", app.list_tools),
+                           ("view", lambda: factory.read("view"))):
+            try:
+                found = await call()
+            except Exception as exc:  # noqa: BLE001
+                found = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+            capture(data_dir, kind, {"order_id": order["order_id"], "kind": order["kind"], "result": found})
 
     def _factory(self, order: dict[str, Any]) -> WorldClient:
         return WorldClient(order["world"], "factory", kill_switch=self.settings.kill_switch_on, connect=self.connect)

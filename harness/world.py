@@ -118,6 +118,12 @@ class WorldClient:
             raise GuardError(f"{tool} needs an idempotency key")
         return await self._call(tool, {**args, "idempotency_key": key})
 
+    async def list_tools(self) -> list[dict[str, Any]]:
+        """The world's tools with their input schemas (what this token may see)."""
+        async with Client(self._connect()) as client:
+            listed = await client.list_tools()
+        return [{"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in listed.tools]
+
     def _guard(self, tool: str) -> None:
         if self.role == "app" and tool in FACTORY_ONLY:
             raise GuardError(f"the app token may not call {tool}")
