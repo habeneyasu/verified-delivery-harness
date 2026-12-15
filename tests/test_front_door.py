@@ -1,0 +1,161 @@
+"""End-to-end tests: real uvicorn server, the MCP SDK client, every request signed."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+import uvicorn
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+from harness.config import Settings
+from harness.front_door import DeliverResult, build_app
+from harness.security import sign
+
+SECRET = "e2e-secret"
+WORLD = {"mcp_url": "https://world.example/mcp", "factory_token": "f", "app_token": "a", "expires_at": None}
+ORDER = {
+    "order_id": "o1",
+    "run_id": "run-1",
+    "kind": "new_product",
+    "client_name": "Halden Trail",
+    "request_text": "We sell outdoor gear online...",
+    "world": WORLD,
+    "virtual_now": "2026-12-14T08:00:00Z",
+}
+
+
+class Signer(httpx2.Auth):
+    """Signs each request the way Sim Hours does."""
+
+    requires_request_body = True
+
+    def auth_flow(self, request):
+        request.headers["Authorization"] = f"Bearer {SECRET}"
+        request.headers["X-SimHours-Signature"] = sign(SECRET, request.content)
+        yield request
+
+
+class Harness:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.new_orders: list[str] = []
+        self.routed: list[str] = []
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        self.port = s.getsockname()[1]
+        s.close()
+        self.url = f"http://127.0.0.1:{self.port}"
+        settings = Settings(secret=SECRET, port=self.port, db_path=tmp / "h.db", kill_file=tmp / "KILL")
+        app = build_app(settings, on_new_order=self.new_orders.append, route_delivery=self.route)
+        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="warning"))
+
+    async def route(self, run_id, product_id, request_id, kind, virtual_now, payload) -> DeliverResult:
+        self.routed.append(request_id)
+        await asyncio.sleep(0.5)  # long enough for a duplicate to arrive while this one is in flight
+        return DeliverResult(request_id=request_id, status="handled", served_by_version="1", summary="ok")
+
+    def call(self, tool: str, args: dict[str, Any]):
+        return asyncio.run(self.calls([(tool, args)]))[0]
+
+    async def calls(self, batch: list[tuple[str, dict[str, Any]]]):
+        async with httpx2.AsyncClient(auth=Signer(), timeout=30) as http:
+            async with Client(streamable_http_client(self.url + "/mcp", http_client=http)) as c:
+                return await asyncio.gather(*(c.call_tool(t, a) for t, a in batch))
+
+
+@pytest.fixture(scope="module")
+def harness(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
+    h = Harness(tmp_path_factory.mktemp("harness"))
+    thread = threading.Thread(target=h.server.run, daemon=True)
+    thread.start()
+    while not h.server.started:
+        time.sleep(0.05)
+    yield h
+    h.server.should_exit = True
+    thread.join(timeout=10)
+
+
+def test_health_is_open_and_unsigned_calls_are_refused(harness: Harness) -> None:
+    assert httpx2.get(harness.url + "/health").json()["status"] == "ok"
+    assert httpx2.post(harness.url + "/mcp", json={}).status_code == 401
+
+
+def test_describe_answers_the_contract_fast(harness: Harness) -> None:
+    start = time.perf_counter()
+    r = harness.call("describe", {})
+    assert time.perf_counter() - start < 5
+    sc = r.structured_content
+    assert sc["contract_version"] == "1"
+    assert set(sc) == {"contract_version", "name", "version", "repo_url", "harnesses", "models"}
+
+
+def test_submit_order_is_fast_and_same_order_id_is_one_order(harness: Harness) -> None:
+    start = time.perf_counter()
+    first = harness.call("submit_order", ORDER).structured_content
+    assert time.perf_counter() - start < 10
+    assert first == {"accepted": True, "product_id": "halden-trail", "message": "new_product order accepted; queued"}
+    again = harness.call("submit_order", {**ORDER, "client_name": "Someone Else"}).structured_content
+    assert again == first
+    assert harness.new_orders.count("o1") == 1  # the worker hook ran once
+
+
+def test_change_order_needs_product_id(harness: Harness) -> None:
+    r = harness.call("submit_order", {**ORDER, "order_id": "o-change", "kind": "change"}).structured_content
+    assert r["accepted"] is False
+
+
+def test_order_status(harness: Harness) -> None:
+    harness.call("submit_order", ORDER)
+    sc = harness.call("order_status", {"order_id": "o1"}).structured_content
+    assert sc == {"state": "queued", "stage": None, "note": None, "release": None}
+    assert harness.call("order_status", {"order_id": "nope"}).is_error
+
+
+def _delivery(request_id: str, product_id: str = "halden-trail") -> dict[str, Any]:
+    return {
+        "product_id": product_id,
+        "request_id": request_id,
+        "kind": "ticket.created",
+        "virtual_now": "2026-12-14T09:00:00Z",
+        "payload": {"ticket_id": "T1"},
+    }
+
+
+def test_deliver_unknown_product_is_rejected(harness: Harness) -> None:
+    sc = harness.call("deliver", _delivery("q0", product_id="nope")).structured_content
+    assert sc["status"] == "rejected"
+
+
+def test_same_request_id_returns_first_result(harness: Harness) -> None:
+    harness.call("submit_order", ORDER)
+    first = harness.call("deliver", _delivery("q1")).structured_content
+    assert first["status"] == "handled" and first["served_by_version"] == "1"
+    assert harness.call("deliver", _delivery("q1")).structured_content == first
+    assert harness.routed.count("q1") == 1
+
+
+def test_duplicates_arriving_together_are_processed_once(harness: Harness) -> None:
+    harness.call("submit_order", ORDER)
+    results = asyncio.run(harness.calls([("deliver", _delivery("q-burst"))] * 4))
+    assert len({str(r.structured_content) for r in results}) == 1
+    assert harness.routed.count("q-burst") == 1
+
+
+def test_kill_switch_rejects_and_the_first_result_stands(harness: Harness) -> None:
+    harness.call("submit_order", ORDER)
+    (harness.tmp / "KILL").touch()
+    try:
+        assert harness.call("deliver", _delivery("q-kill")).structured_content["status"] == "rejected"
+    finally:
+        (harness.tmp / "KILL").unlink()
+    assert harness.call("deliver", _delivery("q-kill")).structured_content["status"] == "rejected"
+    assert "q-kill" not in harness.routed
