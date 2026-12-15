@@ -279,3 +279,47 @@ class Store:
                 (_dumps(result), served_by_version, self.clock(), run_id, request_id),
             )
             return result
+
+    # ---- outbox (SPEC §6: every world-changing step is saved before the call) ----
+
+    def outbox_add(
+        self, run_id: str, key: str, ticket_id: str, step: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Record a step before calling the world. Returns the stored row (existing one if the key is known)."""
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO outbox (run_id, idempotency_key, ticket_id, step, args_json, state, created_at)
+                   VALUES (?, ?, ?, ?, ?, 'todo', ?)
+                   ON CONFLICT (run_id, idempotency_key) DO NOTHING""",
+                (run_id, key, ticket_id, step, _dumps(args), self.clock()),
+            )
+            row = conn.execute(
+                "SELECT * FROM outbox WHERE run_id = ? AND idempotency_key = ?", (run_id, key)
+            ).fetchone()
+        return self._outbox_row(row)
+
+    def outbox_done(self, run_id: str, key: str, result: Any) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """UPDATE outbox SET state = 'done', result_json = ?, done_at = ?
+                   WHERE run_id = ? AND idempotency_key = ? AND state = 'todo'""",
+                (_dumps(result), self.clock(), run_id, key),
+            )
+
+    def outbox_pending(self, run_id: str, ticket_id: str | None = None) -> list[dict[str, Any]]:
+        """Steps not yet confirmed done, oldest first (for resume after a crash or an outage)."""
+        sql = "SELECT * FROM outbox WHERE run_id = ? AND state = 'todo'"
+        params: tuple[Any, ...] = (run_id,)
+        if ticket_id is not None:
+            sql += " AND ticket_id = ?"
+            params += (ticket_id,)
+        with self.connect() as conn:
+            rows = conn.execute(sql + " ORDER BY created_at, rowid", params).fetchall()
+        return [self._outbox_row(r) for r in rows]
+
+    @staticmethod
+    def _outbox_row(row: sqlite3.Row) -> dict[str, Any]:
+        found = dict(row)
+        found["args"] = _loads(found.pop("args_json"))
+        found["result"] = _loads(found.pop("result_json"))
+        return found

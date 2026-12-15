@@ -3,18 +3,24 @@
 Known gaps, shortcuts and what the harness still needs. Kept from day one (SPEC §12); it feeds CLAIMS.md.
 Each entry: what, why it matters, status.
 
+## Closed
+
+- G3 world client: done in task 2 (`harness/world.py`).
+
 ## Open
 
 | # | Gap | Why it matters | Status |
 |---|---|---|---|
 | G1 | `deliver` is a stub: every product answers `rejected` (no live version yet) | No live traffic is handled | Task 4 |
 | G2 | No order worker: `submit_order` records the order, nothing runs it | No discovery, build or release | Tasks 2–5 |
-| G3 | No world client | The app cannot act on the world | Task 2 |
 | G4 | No watchdog on `deliver`: a slow app could exceed the deadline | Missed deliveries | Task 4 |
 | G5 | World tokens are stored in plain text in SQLite (`data/`, gitignored) | Anyone with the machine can read them | Accepted for a local harness; revisit for the sandbox |
 | G6 | `run_for_product` picks the latest run that ordered a product; two runs of one product at the same time would collide | Wrong run's state | Accepted: runs are sequential |
 | G7 | A delivery answered `rejected` by the kill switch stays `rejected` after the switch is turned off | First-result rule of the contract | By design |
 | G8 | Real payload shapes (deliver payloads, world tool arguments) are unknown until the contract check | Code reads them defensively, but may miss fields | Task 6 |
+| G10 | The world token is sent as `Authorization: Bearer <token>`; the brief does not say how | Every world call fails if wrong | Confirm in the contract check |
+| G11 | "Retryable" is recognised by text (503, unavailable, timeout) or a transport error | A differently worded outage would not be retried | Confirm the real 503 shape in the contract check |
+| G12 | One short MCP session per world call (an extra round trip each) | Slower bursts | Accepted for Wednesday; reuse sessions if latency shows in the run |
 | G9 | Wednesday's refund desk is written by Claude Code under a person's direction, not by the harness's agents | Not yet a "dark factory" build | Disclosed; Friday's work |
 
 ## What the harness needs by Friday (not in scope for Wednesday)
