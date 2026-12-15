@@ -49,7 +49,10 @@ class Versions:
         margin_s: float = 15.0,
         desk: str = "halden",
         extra_args: list[str] | None = None,
+        records_dir: Path | None = None,
     ) -> None:
+        if records_dir is not None:
+            extra_args = [*(extra_args or []), "--records", str(records_dir)]
         self.store, self.deadline_s, self.margin_s = store, deadline_s, margin_s
         self.desk, self.extra_args = desk, extra_args or []
         self.procs: dict[Key, subprocess.Popen] = {}

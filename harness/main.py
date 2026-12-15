@@ -19,6 +19,7 @@ from harness.config import ConfigError, load_settings
 from harness.db import Store
 from harness.front_door import HARNESS_NAME, HARNESS_VERSION, build_app
 from harness.versions import Versions
+from harness.worker import Worker
 
 log = logging.getLogger("harness.main")
 
@@ -43,10 +44,11 @@ def main() -> int:
     )
     store = Store(settings.db_path)
     store.init()
-    versions = Versions(store, deadline_s=settings.deliver_deadline_s)
+    versions = Versions(store, deadline_s=settings.deliver_deadline_s, records_dir=settings.records_dir)
+    worker = Worker(store, versions, settings, records_dir=settings.records_dir)
     try:
         uvicorn.run(
-            build_app(settings, store, route_delivery=versions.route),
+            build_app(settings, store, on_new_order=worker.submit, route_delivery=versions.route),
             host="0.0.0.0",
             port=settings.port,
             log_level="info",

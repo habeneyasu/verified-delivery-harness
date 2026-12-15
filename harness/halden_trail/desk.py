@@ -69,6 +69,31 @@ class Desk:
             await self.ticket_created(t["payload"], t["virtual_now"])
         await self._run_pending(None)
 
+    async def trace(self, kind: str, payload: Any) -> dict[str, Any]:
+        """What the delivery record shows (SPEC §12): the reading, the rules that fired, every world call."""
+        payload = payload if isinstance(payload, dict) else {}
+        ticket_id = sv.pick(payload, "ticket_id") or sv.pick(sv.pick(payload, "ticket", default={}), "ticket_id", "id")
+        if kind == "approval.decided":
+            row = await asyncio.to_thread(
+                self.store.approval_get, self.run_id, approval_id=str(sv.pick(payload, "approval_id", "id", default=""))
+            )
+            ticket_id = (row or {}).get("ticket_id") or ticket_id
+        if not ticket_id:
+            return {}
+        t = await asyncio.to_thread(self.store.get_ticket, self.run_id, str(ticket_id)) or {}
+        steps = await asyncio.to_thread(self.store.outbox_for_ticket, self.run_id, str(ticket_id))
+        reading = dict(t.get("reading") or {})
+        d = t.get("decision") or {}
+        return {
+            "ticket_id": str(ticket_id),
+            "reading": {k: v for k, v in reading.items() if k != "_model"} or None,
+            "model": reading.get("_model"),
+            "decision": {k: d.get(k) for k in ("outcome", "status", "clauses", "policy_version", "day",
+                                                "needs_approval", "approval_amount", "offer_credit", "actions")} if d else None,
+            "world_calls": [{"step": s["step"], "tool": (s["args"] or {}).get("tool"), "key": s["idempotency_key"],
+                             "state": s["state"], "result": s["result"]} for s in steps],
+        }
+
     # ---- ticket.created ---------------------------------------------------------------
 
     async def ticket_created(self, payload: dict[str, Any], virtual_now: str | None) -> dict[str, Any]:

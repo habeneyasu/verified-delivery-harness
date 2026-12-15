@@ -28,6 +28,7 @@ class Settings:
     kill_file: Path = Path("data/KILL")
     max_clock_skew_s: int = 300  # reject signatures older or newer than this
     deliver_deadline_s: float = 60.0  # the scenario's deadline per delivery (Halden Trail: 120)
+    records_dir: Path = Path(".")  # conversations/, products/, deliveries/, ledger/, gate/, RELEASES.md
 
     def kill_switch_on(self) -> bool:
         """Checked on every call.
@@ -91,4 +92,5 @@ def load_settings(
         kill_at_start=merged.get("HARNESS_KILL", "0").strip() == "1",
         kill_file=db_path.parent / "KILL",
         deliver_deadline_s=deadline,
+        records_dir=Path(merged.get("RECORDS_DIR", ".").strip() or "."),
     )

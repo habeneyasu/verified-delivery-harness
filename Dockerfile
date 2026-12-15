@@ -18,14 +18,16 @@ WORKDIR /app
 
 # Dependencies first: this layer is cached until pyproject.toml or uv.lock change.
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --frozen --no-dev --no-install-project
+# Dev dependencies too: the gate runs the offline tests (pytest) before each release.
+RUN uv sync --frozen --no-install-project
 
 COPY harness ./harness
+COPY tests ./tests
 
 # Non-root user. uid 1000 matches the host user, so the mounted data/ stays writable.
 RUN useradd --uid 1000 --create-home harness \
     && mkdir -p /app/data \
-    && chown -R harness:harness /app/data
+    && chown -R harness:harness /app
 USER harness
 
 ENV PORT=8000 \

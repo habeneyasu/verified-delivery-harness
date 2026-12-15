@@ -1,0 +1,68 @@
+"""The records a run leaves behind (SPEC §12).
+
+    deliveries/<run_id>.jsonl      one line per delivery, with its trace
+    ledger/<product_id>.jsonl      one line per stage (discovery, build, gate, practice, deploy, release)
+    gate/<product_id>/v<N>.json    the gate's result at the release commit
+    RELEASES.md                    one row per release
+
+Lines are appended with one write each, so the front door and the app
+processes can share a file. Records never hold tokens or secrets.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+BUILD_HARNESS = "claude-code, directed by a person"  # Wednesday's honest build note (SPEC §2, §12)
+RELEASES_HEADER = "# Releases\n\n| Product | Version | Commit | Order | Run | Virtual time | Released at (UTC) |\n|---|---|---|---|---|---|---|\n"
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def append_jsonl(path: Path, row: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = (json.dumps(row, default=str, ensure_ascii=False) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+
+
+def delivery(records_dir: Path, run_id: str, row: dict[str, Any]) -> None:
+    append_jsonl(records_dir / "deliveries" / f"{run_id}.jsonl", {"at": now_iso(), **row})
+
+
+def ledger(records_dir: Path, product_id: str, stage: str, **fields: Any) -> None:
+    append_jsonl(records_dir / "ledger" / f"{product_id}.jsonl", {"at": now_iso(), "stage": stage, **fields})
+
+
+def gate_path(records_dir: Path, product_id: str, version: str) -> Path:
+    return records_dir / "gate" / product_id / f"v{version}.json"
+
+
+def release(records_dir: Path, product_id: str, version: str, commit_sha: str, order_id: str, run_id: str,
+            virtual_now: str | None) -> None:
+    path = records_dir / "RELEASES.md"
+    if not path.exists() or path.stat().st_size == 0:
+        path.write_text(RELEASES_HEADER, encoding="utf-8")
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f"| {product_id} | {version} | {commit_sha[:12]} | {order_id} | {run_id} | {virtual_now or ''} | {now_iso()} |\n")
+
+
+def commit_sha(repo_dir: Path = Path(".")) -> str:
+    """COMMIT_SHA from the environment (the image has no .git), else git, else 'unknown'."""
+    if os.environ.get("COMMIT_SHA"):
+        return os.environ["COMMIT_SHA"]
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_dir, capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"

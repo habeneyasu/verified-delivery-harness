@@ -1,0 +1,191 @@
+"""The order worker (SPEC §7): takes an accepted order to a live version.
+
+new_product: discovery -> mold v1 -> build -> gate -> practice -> deploy v1 -> mark_build_complete
+change:      mold v2 (dated by the change's virtual_now) -> gate -> start v2 -> switch -> report_change_live
+
+submit_order calls `submit()`, which returns at once; the work runs as an
+asyncio task in the front door's loop. Orders for one product run one at a
+time. Each stage is written to the order (order_status), to the ledger and,
+for a release, to RELEASES.md. The factory token is used here only; the app
+processes get the app token (harness/app.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import logging
+import shutil
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from harness.config import Settings
+from harness.db import Store
+from harness.front_door import REPO_URL
+from harness.gate import run_gate
+from harness.mold import ChangeNotUnderstood, change_mold, discover_mold, load_mold, mold_path, parse_time
+from harness.records import BUILD_HARNESS, commit_sha, ledger, release
+from harness.versions import Versions
+from harness.world import WorldClient, WorldError
+
+log = logging.getLogger("harness.worker")
+Gate = Callable[..., Awaitable[dict[str, Any]]]
+
+
+class OrderFailed(Exception):
+    pass
+
+
+def script_for(product_id: str) -> Any:
+    """The discovery script for a client. Wednesday has one: Halden Trail."""
+    if "halden" in product_id:
+        return importlib.import_module("harness.halden_trail.script")
+    raise OrderFailed(f"no discovery script for {product_id!r}")
+
+
+class Worker:
+    def __init__(self, store: Store, versions: Versions, settings: Settings, records_dir: Path = Path("."),
+                 gate: Gate = run_gate, connect: Callable[[], Any] | None = None) -> None:
+        self.store, self.versions, self.settings = store, versions, settings
+        self.records, self.gate, self.connect = records_dir, gate, connect
+        self.tasks: set[asyncio.Task] = set()
+        self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    # ---- entry -------------------------------------------------------------------------
+
+    def submit(self, order_id: str) -> None:
+        """The front door's on_new_order hook: start the work and return at once."""
+        task = asyncio.get_running_loop().create_task(self.run(order_id))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def run(self, order_id: str) -> None:
+        order = await asyncio.to_thread(self.store.get_order, order_id)
+        if order is None:
+            return
+        async with self.locks[order["product_id"]]:
+            try:
+                if order["kind"] == "new_product":
+                    await self.new_product(order)
+                else:
+                    await self.change(order)
+            except Exception as exc:  # any failure: the order says so; nothing half-live
+                note = f"{type(exc).__name__}: {str(exc)[:300]}"
+                log.error("order %s failed: %s", order_id, note)
+                await self._state(order, "failed", "failed", note)
+                ledger(self.records, order["product_id"], "failed", order_id=order_id, run_id=order["run_id"], note=note)
+
+    # ---- new_product -------------------------------------------------------------------
+
+    async def new_product(self, order: dict[str, Any]) -> None:
+        pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        script = script_for(pid)
+        world = self._factory(order)
+        sha = commit_sha()
+
+        await self._state(order, "discovering", "discovery: asking the client's people")
+        path = await discover_mold(world, order, script.QUESTIONS, script.FIELDS, script.RULES, self.records)
+        mold = load_mold(path)
+        released = self._keep(path, mold["version"])
+        ledger(self.records, pid, "discovery", order_id=oid, run_id=run, mold=str(released),
+               mold_version=mold["version"], questions=mold["built_from"]["questions"],
+               defaults=sum(1 for d in mold.get("decisions", []) if d.get("default")))
+
+        await self._state(order, "building", "build: refund desk at the release commit with mold v1")
+        ledger(self.records, pid, "build", order_id=oid, run_id=run, commit_sha=sha, harness=BUILD_HARNESS,
+               product="harness/halden_trail")
+
+        await self._state(order, "testing", "gate: offline tests")
+        await self._gate(order, "1", released, sha)
+        await self._practice(order, world)
+
+        await self._state(order, "deploying", "deploy: start v1, check health, switch live")
+        port = await self.versions.start(run, pid, "1", oid, str(released), sha, mold["version"])
+        await self.versions.switch(run, pid, "1")
+        ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version="1", port=port, commit_sha=sha)
+
+        rel = {"product_id": pid, "version": "1", "repo_url": REPO_URL, "commit_sha": sha,
+               "notes": f"Refund desk v1, mold v{mold['version']}. Build: {BUILD_HARNESS}."}
+        await world.read("mark_build_complete", {"order_id": oid, "release": rel})
+        release(self.records, pid, "1", sha, oid, run, order.get("virtual_now"))
+        ledger(self.records, pid, "release", order_id=oid, run_id=run, version="1", commit_sha=sha)
+        await self._state(order, "live", "live: v1 serving", release=rel)
+
+    # ---- change ------------------------------------------------------------------------
+
+    async def change(self, order: dict[str, Any]) -> None:
+        pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        script = script_for(pid)
+        world = self._factory(order)
+        sha = commit_sha()
+        live = await asyncio.to_thread(self.store.version_get, run, pid)
+        if live is None:
+            raise OrderFailed(f"{pid} has no live version in run {run} to change")
+        version = str(int(live["version"]) + 1)
+
+        await self._state(order, "building", f"build: mold for v{version} from the change order")
+        year = parse_time(order.get("virtual_now") or "").year
+        try:
+            mold = change_mold(mold_path(self.records, pid), order, script.change_fields(year))
+        except ChangeNotUnderstood as exc:
+            raise OrderFailed(str(exc)) from exc
+        released = self._keep(mold_path(self.records, pid), mold["version"])
+        ledger(self.records, pid, "build", order_id=oid, run_id=run, commit_sha=sha, harness=BUILD_HARNESS,
+               mold=str(released), mold_version=mold["version"], changed=mold["changes"][-1]["fields"])
+
+        await self._state(order, "testing", "gate: offline tests with the new mold")
+        await self._gate(order, version, released, sha)
+
+        await self._state(order, "deploying", f"deploy: start v{version} beside v{live['version']}, then switch")
+        port = await self.versions.start(run, pid, version, oid, str(released), sha, mold["version"])
+        old = await self.versions.switch(run, pid, version)
+        ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version=version, port=port,
+               replaced=old, commit_sha=sha)
+
+        await world.read("report_change_live", {"order_id": oid, "version": version, "commit_sha": sha})
+        release(self.records, pid, version, sha, oid, run, order.get("virtual_now"))
+        rel = {"product_id": pid, "version": version, "repo_url": REPO_URL, "commit_sha": sha}
+        ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, commit_sha=sha)
+        await self._state(order, "live", f"live: v{version} serving", release=rel)
+
+    # ---- stages ------------------------------------------------------------------------
+
+    async def _gate(self, order: dict[str, Any], version: str, mold: Path, sha: str) -> None:
+        result = await self.gate(self.records, order["product_id"], version, mold, sha)
+        ledger(self.records, order["product_id"], "gate", order_id=order["order_id"], run_id=order["run_id"],
+               version=version, passed=result["passed"], summary=result["summary"], commit_sha=sha)
+        if not result["passed"]:
+            raise OrderFailed(f"gate failed for v{version}: {result['summary']}")
+
+    async def _practice(self, order: dict[str, Any], world: WorldClient) -> None:
+        """Reduced on Wednesday (GAPS G22): reset the practice services, read `view`, reset again.
+
+        Not fatal: a failure is recorded and the release goes on.
+        """
+        steps: list[str] = []
+        try:
+            for tool, args in (("practice_reset", {}), ("view", {}), ("practice_reset", {})):
+                await world.read(tool, args)
+                steps.append(tool)
+            ok, note = True, "reset, view, reset"
+        except WorldError as exc:
+            ok, note = False, str(exc)[:200]
+        ledger(self.records, order["product_id"], "practice", order_id=order["order_id"], run_id=order["run_id"],
+               ok=ok, steps=steps, note=note)
+
+    # ---- helpers -----------------------------------------------------------------------
+
+    def _factory(self, order: dict[str, Any]) -> WorldClient:
+        return WorldClient(order["world"], "factory", kill_switch=self.settings.kill_switch_on, connect=self.connect)
+
+    def _keep(self, path: Path, mold_version: int) -> Path:
+        """A frozen copy per mold version, so a restarted v1 never picks up v2's mold."""
+        kept = path.with_name(f"mold.v{mold_version}.yaml")
+        shutil.copyfile(path, kept)
+        return kept
+
+    async def _state(self, order: dict[str, Any], state: str, stage: str, note: str | None = None,
+                     release: dict[str, Any] | None = None) -> None:
+        log.info("order %s: %s (%s)", order["order_id"], state, stage)
+        await asyncio.to_thread(self.store.update_order, order["order_id"], state, stage, note, release)
