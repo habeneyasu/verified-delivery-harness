@@ -1,0 +1,9 @@
+# Allow-list: the image gets only what it needs to run.
+# Everything else (.env, secrets, the brief, .git, .venv, data/, notes) stays out.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!harness/
+**/__pycache__
+**/*.pyc
