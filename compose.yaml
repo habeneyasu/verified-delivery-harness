@@ -1,6 +1,7 @@
-# First time on a machine: mkdir -p data conversations products   (else Docker creates them as root)
-# Run the harness locally:            docker compose up --build -d
-# Run it with the public tunnel too:  docker compose --profile tunnel up --build -d
+# First time on a machine (else Docker creates them as root):
+#   mkdir -p data conversations products deliveries ledger gate && touch RELEASES.md
+# Run the harness locally:            COMMIT_SHA=$(git rev-parse HEAD) docker compose up --build -d
+# Run it with the public tunnel too:  COMMIT_SHA=$(git rev-parse HEAD) docker compose --profile tunnel up --build -d
 # Logs:                               docker compose logs -f
 # Kill switch (no restart needed):    touch data/KILL     (remove the file to turn it off)
 #
@@ -15,12 +16,17 @@ services:
     environment:
       PORT: "8000"                       # fixed inside the container; the host side is below
       HARNESS_DB: /app/data/harness.db
+      COMMIT_SHA: ${COMMIT_SHA:-}          # the image has no .git; recorded in releases and gate results
     ports:
       - "127.0.0.1:8000:8000"            # reachable from this machine only, not the LAN
     volumes:
       - ./data:/app/data                 # SQLite and the KILL file survive restarts
       - ./conversations:/app/conversations  # discovery Q&A logs (evidence for the mold)
       - ./products:/app/products         # molds
+      - ./deliveries:/app/deliveries     # one line per delivery, with its trace
+      - ./ledger:/app/ledger             # one line per stage
+      - ./gate:/app/gate                 # gate results per version
+      - ./RELEASES.md:/app/RELEASES.md   # release rows (touch it first: a missing file becomes a folder)
     restart: unless-stopped
     stop_grace_period: 35s               # main.py gives in-flight requests 30 s
 

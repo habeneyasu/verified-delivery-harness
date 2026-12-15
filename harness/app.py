@@ -30,6 +30,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from harness import records
 from harness.db import Store
 
 log = logging.getLogger("harness.app")
@@ -52,7 +53,8 @@ class EchoDesk:
         return None
 
 
-def build(desk: Any, version: str) -> Starlette:
+def build(desk: Any, version: str, records_dir: Path | None = None, run_id: str = "") -> Starlette:
+    """records_dir set: one line per delivery in deliveries/<run_id>.jsonl, with the desk's trace."""
     busy = 0
     tasks: set[asyncio.Task] = set()
 
@@ -63,7 +65,7 @@ def build(desk: Any, version: str) -> Starlette:
         nonlocal busy
         body = await request.json()
         busy += 1
-        task = asyncio.create_task(desk.handle(body.get("kind", ""), body.get("payload"), body.get("virtual_now")))
+        task = asyncio.create_task(work(body))
         tasks.add(task)
 
         def done(t: asyncio.Task) -> None:
@@ -76,6 +78,32 @@ def build(desk: Any, version: str) -> Starlette:
         task.add_done_callback(done)
         result = await asyncio.shield(task)  # if the caller stops waiting, the work still finishes
         return JSONResponse({**result, "served_by_version": version})
+
+    async def work(body: dict[str, Any]) -> dict[str, Any]:
+        """The desk's work, then its record (still counted as busy, so a drain waits for it)."""
+        started = time.monotonic()
+        result: dict[str, Any] = {"status": "error", "summary": "the desk raised"}
+        try:
+            result = await desk.handle(body.get("kind", ""), body.get("payload"), body.get("virtual_now"))
+            return result
+        finally:
+            if records_dir is not None:
+                await record(body, result, started)
+
+    async def record(body: dict[str, Any], result: dict[str, Any], started: float) -> None:
+        trace: Any = None
+        if hasattr(desk, "trace"):
+            try:
+                trace = await desk.trace(body.get("kind", ""), body.get("payload"))
+            except Exception as exc:  # the record must not fail the delivery
+                trace = {"error": str(exc)[:200]}
+        row = {"request_id": body.get("request_id"), "kind": body.get("kind"), "version": version,
+               "status": result.get("status"), "summary": result.get("summary"), "virtual_now": body.get("virtual_now"),
+               "latency_s": round(time.monotonic() - started, 3), "trace": trace}
+        try:
+            await asyncio.to_thread(records.delivery, records_dir, run_id, row)
+        except OSError as exc:
+            log.error("could not write the delivery record: %s", exc)
 
     @contextlib.asynccontextmanager
     async def lifespan(_: Starlette):
@@ -119,10 +147,12 @@ def main() -> None:
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--desk", default="halden", choices=["halden", "echo"])
     p.add_argument("--echo-log", default="")
+    p.add_argument("--records", default="", help="records dir for deliveries/<run_id>.jsonl (empty: no records)")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format=f"%(asctime)s %(levelname)-7s app-v{args.version} %(name)s: %(message)s")
     store = Store(Path(args.db))
-    uvicorn.run(build(make_desk(args, store), args.version), host="127.0.0.1", port=args.port,
+    app = build(make_desk(args, store), args.version, Path(args.records) if args.records else None, args.run_id)
+    uvicorn.run(app, host="127.0.0.1", port=args.port,
                 log_level="warning", timeout_graceful_shutdown=60)
 
 

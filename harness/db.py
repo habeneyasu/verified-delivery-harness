@@ -325,6 +325,14 @@ class Store:
             rows = conn.execute(sql + " ORDER BY created_at, rowid", params).fetchall()
         return [self._outbox_row(r) for r in rows]
 
+    def outbox_for_ticket(self, run_id: str, ticket_id: str) -> list[dict[str, Any]]:
+        """Every step of a ticket, done or not, in order (for the delivery trace)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM outbox WHERE run_id = ? AND ticket_id = ? ORDER BY created_at, rowid", (run_id, ticket_id)
+            ).fetchall()
+        return [self._outbox_row(r) for r in rows]
+
     @staticmethod
     def _outbox_row(row: sqlite3.Row) -> dict[str, Any]:
         found = dict(row)

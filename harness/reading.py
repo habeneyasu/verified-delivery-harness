@@ -10,6 +10,7 @@ the order's model_gateway, Gemini, OpenRouter or OpenAI.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -72,30 +73,62 @@ class ModelReader:
     api_key: str
     model: str
     timeout_s: float = 30.0
+    busy_waits_s: tuple[float, ...] = (2.0, 5.0, 10.0)  # on 429 / 5xx; Retry-After wins, capped at 20 s
 
     async def read(self, text: str) -> dict[str, Any] | None:
+        """The form, with `_model` = {model, prompt_tokens, completion_tokens} for the trace."""
         for attempt in (1, 2):
             try:
-                raw = await self._chat(PROMPT.format(text=text[:6000]))
-                return ReadingForm.model_validate(_json_in(raw)).model_dump()
+                raw, usage = await self._chat(PROMPT.format(text=text[:6000]))
+                form = ReadingForm.model_validate(_json_in(raw)).model_dump()
+                return {**form, "_model": {"model": self.model, **usage}}
             except (ValidationError, ValueError, httpx2.HTTPError, KeyError) as exc:
                 log.warning("reading attempt %d failed: %s", attempt, str(exc)[:200])
         return None
 
-    async def _chat(self, prompt: str) -> str:
+    async def _chat(self, prompt: str) -> tuple[str, dict[str, Any]]:
         async with httpx2.AsyncClient(timeout=self.timeout_s) as http:
-            r = await http.post(
-                self.base_url.rstrip("/") + "/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json={
-                    "model": self.model,
-                    "temperature": 0,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "response_format": {"type": "json_object"},
-                },
-            )
+            for wait in (*self.busy_waits_s, None):
+                r = await http.post(
+                    self.base_url.rstrip("/") + "/chat/completions",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={
+                        "model": self.model,
+                        "temperature": 0,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "response_format": {"type": "json_object"},
+                    },
+                )
+                if wait is None or not (r.status_code == 429 or r.status_code >= 500):
+                    break
+                await asyncio.sleep(_retry_after(r, wait))
             r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"]
+            data = r.json()
+            u = data.get("usage") or {}
+            usage = {"prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens")}
+            return data["choices"][0]["message"]["content"], usage
+
+
+@dataclass
+class ChainReader:
+    """Readers in order of preference: if one fails (rate limit, outage, bad JSON), the next one tries."""
+
+    readers: list[ModelReader]
+
+    async def read(self, text: str) -> dict[str, Any] | None:
+        for reader in self.readers:
+            found = await reader.read(text)
+            if found is not None:
+                return found
+            log.warning("reader %s gave nothing; trying the next one", reader.model)
+        return None
+
+
+def _retry_after(r: Any, default: float) -> float:
+    try:
+        return min(20.0, max(0.0, float(r.headers.get("retry-after", default))))
+    except ValueError:
+        return default
 
 
 def _json_in(text: str) -> Any:
@@ -112,18 +145,23 @@ PROVIDERS = {  # env key -> (base URL, default model)
 }
 
 
-def reader_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = None) -> ModelReader | None:
-    """The order's model_gateway if offered (SPEC §9, Q3), else the first provider key in the environment.
+def reader_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = None) -> Reader | None:
+    """The order's model_gateway first (SPEC §9, Q3), then every provider key in the environment as fallbacks.
 
-    READER_MODEL overrides the model name.
+    READER_MODEL overrides the model name of the first reader.
     """
     env = dict(os.environ if env is None else env)
+    readers: list[ModelReader] = []
     if gateway:
         base = gateway.get("openai_base_url") or gateway.get("base_url") or gateway.get("url")
         key = gateway.get("api_key") or gateway.get("key")
         if base and key:
-            return ModelReader(base, key, env.get("READER_MODEL") or gateway.get("model") or "gpt-4.1-mini")
+            readers.append(ModelReader(base, key, gateway.get("model") or "gpt-4.1-mini"))
     for key_name, (base, model) in PROVIDERS.items():
         if env.get(key_name):
-            return ModelReader(base, env[key_name], env.get("READER_MODEL") or model)
-    return None
+            readers.append(ModelReader(base, env[key_name], model))
+    if not readers:
+        return None
+    if env.get("READER_MODEL"):
+        readers[0].model = env["READER_MODEL"]
+    return readers[0] if len(readers) == 1 else ChainReader(readers)
