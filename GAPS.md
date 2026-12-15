@@ -24,6 +24,8 @@ Each entry: what, why it matters, status.
 | G13 | Mold values are read from answers with strict patterns (one clear $, %, day figure, or keyword). An answer worded differently falls back to a marked default | A rule the person stated could be missed (shows as a default in the mold) | Read the mold after run 1; a model-based reader is Friday's work |
 | G14 | Discovery and the mold writer exist but are not yet called by an order worker | No discovery happens in a run yet | Task 5 |
 | G15 | One `mold.yaml` per product: a new run overwrites the previous run's mold (each run's conversation log is kept) | Only the last run's mold is on disk | Commit the mold of the marked run |
+| G16 | Decision-engine defaults in code, not yet in the mold: a return with any line that is not Halden Trail's error pays the $8 label once, from its highest-value line; shipping is refunded only with a refund, not with a replacement; within the refund window a customer asking for an exchange gets one; R2 always offers (never issues) credit | Possible outcome misses if the scenario expects otherwise | Check against run 1's debrief; move into the mold if confirmed |
+| G17 | The shipping refund is a separate `refund_shipping` action, because `payments_refund` refuses more than a line's remaining amount | How the world refunds shipping is unknown | Confirm in the contract check / practice copy |
 | G9 | Wednesday's refund desk is written by Claude Code under a person's direction, not by the harness's agents | Not yet a "dark factory" build | Disclosed; Friday's work |
 
 ## What the harness needs by Friday (not in scope for Wednesday)
