@@ -1,0 +1,10 @@
+# Releases
+
+| Product | Version | Commit | Order | Run | Virtual time | Released at (UTC) |
+|---|---|---|---|---|---|---|
+| halden-trail | 1 | 8684986caa82 | halden-order-1 | 01a27dd1-f9c1-71d8-b8c5-d98193dcd8f1 | 2026-12-13T23:00:00Z | 2026-12-16T08:09:30+00:00 |
+| halden-trail | 2 | 8684986caa82 | halden-change-1 | 01a27dd1-f9c1-71d8-b8c5-d98193dcd8f1 | 2026-12-14T20:00:00Z | 2026-12-16T08:14:07+00:00 |
+| halden-trail | 1 | e48a2b6133a7 | halden-order-1 | 01a27e07-9e31-76bd-8916-e8d6bef57c6b | 2026-12-13T23:00:00Z | 2026-12-16T09:00:37+00:00 |
+| halden-trail | 2 | e48a2b6133a7 | halden-change-1 | 01a27e07-9e31-76bd-8916-e8d6bef57c6b | 2026-12-14T20:00:00Z | 2026-12-16T09:05:24+00:00 |
+| halden-trail | 1 | e48a2b6133a7 | halden-order-1 | 01a27e95-1604-77bc-9a3c-fe8ff7f649af | 2026-12-13T23:00:00Z | 2026-12-16T11:30:14+00:00 |
+| halden-trail | 2 | e48a2b6133a7 | halden-change-1 | 01a27e95-1604-77bc-9a3c-fe8ff7f649af | 2026-12-14T20:00:00Z | 2026-12-16T11:35:06+00:00 |
