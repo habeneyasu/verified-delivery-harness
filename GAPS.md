@@ -11,6 +11,7 @@ Each entry: what, why it matters, status.
 - G8 payload shapes, G10 token header, G11 retryable errors, G17 shipping refund: settled by the contract check and rehearsal runs (task 6): real tool names and arguments, Bearer token, service errors as `status: error` envelopes, refunds per order in cents.
 - G26 returns history, G27 money-only orders, G28 missing tools: Halden has `helpdesk_customer_returns`, `payments_get_order` with lines, and every tool the desk uses (task 6c, from the practice copy).
 - G24 (partly): a failed order can be re-run from its saved conversation with `data/RETRY` and a restart; no question is asked twice (task 6c).
+- Run 1 findings (task 6d): webhooks are checked with the run's `webhook_secret` too; a delivery that arrives while a change is going live is answered `deferred` and finished by the new version; every delivery is answered within 30 s; a pending approval is also looked up every 30 s in case its webhook is lost; discovery adds 17 short, single-topic questions (50 in all).
 - G15 mold overwritten: each released mold is also kept as `products/<id>/mold.v<N>.yaml`; v1 runs from its own copy (task 5b).
 
 ## Open

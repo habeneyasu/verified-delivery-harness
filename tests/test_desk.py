@@ -104,6 +104,8 @@ class FakeWorld:
         self.sent: list[str] = []  # every write attempt, duplicates included
         self.down: set[str] = set()  # tools answering 503
         self.approvals = 0
+        self.decisions: dict[str, str] = {}  # approval id -> status seen by teamchat_get_approval
+        self.lookups = 0
         s = MCPServer(name="fake-world")
 
         def write(tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -171,6 +173,12 @@ class FakeWorld:
         @s.tool()
         def payments_label(order_id: str, line_id: str, free: bool, idempotency_key: str) -> dict[str, Any]:
             return write("payments_label", locals())
+
+        @s.tool()
+        def teamchat_get_approval(approval_id: str) -> dict[str, Any]:
+            self.lookups += 1
+            return _ok("teamchat_get_approval", {"approval_id": approval_id,
+                                                 "status": self.decisions.get(approval_id, "pending")})
 
         @s.tool()
         def teamchat_post(channel: str, text: str, idempotency_key: str) -> dict[str, Any]:
@@ -428,3 +436,20 @@ def test_too_many_recent_returns_goes_to_a_person(env) -> None:
     run(desk().handle(*ticket("TB")))  # 4 returns in 90 days > 3 (R11)
     assert world.of("payments_refund") == [] and world.of("helpdesk_set_status")[0]["status"] == "with_person"
     assert "returns" in world.of("helpdesk_note")[0]["text"]
+
+
+def test_lost_approval_webhook_is_found_by_lookup_and_paid_once(env) -> None:
+    """Run 1, TK-102: the approval.decided webhook never arrived."""
+    store, world, reader, desk = env
+    d = desk()
+    run(d.handle(*ticket("T2")))
+    run(d.poll_approvals())
+    assert world.of("payments_refund") == [] and world.lookups == 1  # still pending
+    world.decisions["AP-T2"] = "approved"
+    d.polled.clear()
+    run(d.poll_approvals())
+    assert [a["amount"] for a in world.of("payments_refund")] == [41200]
+    run(d.handle(*approval("AP-T2", event="late-webhook")))  # the webhook arrives after all
+    assert world.sent.count("payments_refund") == 1
+    run(d.poll_approvals())  # nothing pending any more: no lookup
+    assert world.lookups == 2

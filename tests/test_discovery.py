@@ -87,7 +87,7 @@ def discover(tmp: Path, world: FakeWorld | None = None) -> tuple[FakeWorld, Path
 
 def test_questions_respect_the_limits(tmp_path: Path) -> None:
     world, _ = discover(tmp_path)
-    assert len(world.asked) == len(QUESTIONS) <= 40
+    assert len(world.asked) == len(QUESTIONS) <= 55
     assert all(len(q) <= 500 for _, q in world.asked)
 
 

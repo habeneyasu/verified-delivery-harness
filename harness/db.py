@@ -490,6 +490,26 @@ class Store:
                 (_dumps(payload), virtual_now, run_id, ticket_id),
             )
 
+    def change_in_flight(self, run_id: str, product_id: str, max_age_s: float = 600.0) -> bool:
+        """A change order for this product is accepted but not yet live (or failed). Stale ones are ignored."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """SELECT 1 FROM orders WHERE run_id = ? AND product_id = ? AND kind = 'change'
+                   AND state IN ('queued', 'discovering', 'building', 'testing', 'deploying')
+                   AND updated_at > ? LIMIT 1""",
+                (run_id, product_id, self.clock() - max_age_s),
+            ).fetchone()
+        return row is not None
+
+    def approvals_pending(self, run_id: str) -> list[dict[str, Any]]:
+        """Approvals requested (id known) and not yet decided: the background loop asks for their status."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT ticket_id, approval_id FROM approvals WHERE run_id = ? AND state = 'pending' AND approval_id IS NOT NULL",
+                (run_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def undecided_tickets(self, run_id: str) -> list[dict[str, Any]]:
         """Tickets received but not yet decided (deferred during an outage), for a background retry."""
         with self.connect() as conn:

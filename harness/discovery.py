@@ -20,7 +20,7 @@ from harness.world import WorldClient, WorldError
 
 log = logging.getLogger("harness.discovery")
 
-MAX_QUESTIONS = 40  # the world allows 60 per order; keep a buffer (SPEC §10)
+MAX_QUESTIONS = 55  # the world allows 60 per order; keep a buffer (SPEC §10)
 MAX_QUESTION_CHARS = 500
 
 

@@ -36,6 +36,8 @@ LOCK_WAIT_S = 20.0
 APPROVAL_ID_WAIT_S = 10.0
 POLL_S = 0.1
 APPROVED = {"approved", "approve", "yes", "granted", "accepted"}
+REJECTED = {"rejected", "reject", "no", "denied", "declined"}
+APPROVAL_POLL_S = 30.0  # how often one pending approval is looked up (a webhook may be lost)
 
 
 class Desk:
@@ -53,6 +55,7 @@ class Desk:
         self.mold, self.reader, self.version = mold, reader, version
         self.outbox = Outbox(store, world, run_id)
         self.tools: set[str] | None = None  # the run's tools (app token); None = unknown, try everything
+        self.polled: dict[str, float] = {}  # approval id -> when it was last looked up
 
     # ---- entry -------------------------------------------------------------------
 
@@ -69,6 +72,30 @@ class Desk:
         for t in await asyncio.to_thread(self.store.undecided_tickets, self.run_id):
             await self.ticket_created(t["payload"], t["virtual_now"])
         await self._run_pending(None)
+        await self.poll_approvals()
+
+    async def poll_approvals(self) -> None:
+        """Safety net for a lost approval.decided webhook (run 1, TK-102): look up each pending approval
+        every APPROVAL_POLL_S; a decision found goes through approval_decided, which claims it once,
+        so a webhook arriving later changes nothing."""
+        if not await self._available("teamchat_get_approval"):
+            return
+        now = asyncio.get_running_loop().time()
+        for row in await asyncio.to_thread(self.store.approvals_pending, self.run_id):
+            aid = row["approval_id"]
+            if now - self.polled.get(aid, -APPROVAL_POLL_S) < APPROVAL_POLL_S:
+                continue
+            self.polled[aid] = now
+            try:
+                r = await self.world.read("teamchat_get_approval", {"approval_id": aid})
+            except WorldError as exc:
+                log.warning("approval %s lookup failed: %s", aid, exc)
+                continue
+            inner = r.get("approval") if isinstance(r, dict) and isinstance(r.get("approval"), dict) else r
+            status = str(sv.pick(inner, "status", "decision", "state", default="")).lower()
+            if status in APPROVED or status in REJECTED:
+                log.info("approval %s found %s by lookup", aid, status)
+                await self.approval_decided({"approval_id": aid, "decision": status, "event_id": f"lookup:{aid}"})
 
     async def trace(self, kind: str, payload: Any) -> dict[str, Any]:
         """What the delivery record shows (SPEC §12): the reading, the rules that fired, every world call."""

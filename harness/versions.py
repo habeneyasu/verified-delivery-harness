@@ -51,6 +51,8 @@ class Versions:
         desk: str = "halden",
         extra_args: list[str] | None = None,
         records_dir: Path | None = None,
+        answer_within_s: float = 30.0,
+        change_wait_s: float = 240.0,
     ) -> None:
         if records_dir is not None:
             extra_args = [*(extra_args or []), "--records", str(records_dir)]
@@ -58,6 +60,8 @@ class Versions:
         self.desk, self.extra_args = desk, extra_args or []
         self.procs: dict[Key, subprocess.Popen] = {}
         self.in_flight: dict[Key, int] = defaultdict(int)
+        self.answer_within_s, self.change_wait_s = answer_within_s, change_wait_s
+        self.background: set[asyncio.Task] = set()  # deliveries held for a change going live
 
     # ---- lifecycle -------------------------------------------------------------------
 
@@ -118,6 +122,34 @@ class Versions:
 
     async def route(self, run_id: str, product_id: str, request_id: str, kind: str,
                     virtual_now: str | None, payload: Any) -> DeliverResult:
+        """A delivery that arrives while a change is going live is answered `deferred` at once and finished
+        by the new version: it may be dated after the change, which only the new version's mold knows
+        (run 1, TK-120). The new version has every dated policy, so earlier tickets are decided as before."""
+        if await asyncio.to_thread(self.store.change_in_flight, run_id, product_id):
+            live = await asyncio.to_thread(self.store.version_get, run_id, product_id)
+            if live is not None:
+                task = asyncio.create_task(self._after_change(run_id, product_id, request_id, kind, virtual_now, payload))
+                self.background.add(task)
+                task.add_done_callback(self.background.discard)
+                log.info("%s held: a change to %s is going live", request_id, product_id)
+                return DeliverResult(request_id=request_id, status="deferred", served_by_version=live["version"],
+                                     summary="a change is going live; the new version will finish this")
+        return await self._route_now(run_id, product_id, request_id, kind, virtual_now, payload)
+
+    async def _after_change(self, run_id: str, product_id: str, request_id: str, kind: str,
+                            virtual_now: str | None, payload: Any) -> None:
+        waited = 0.0
+        while waited < self.change_wait_s and await asyncio.to_thread(self.store.change_in_flight, run_id, product_id):
+            await asyncio.sleep(0.5)
+            waited += 0.5
+        try:
+            r = await self._route_now(run_id, product_id, request_id, kind, virtual_now, payload, release=False)
+            log.info("held %s finished by v%s: %s", request_id, r.served_by_version, r.status)
+        except Exception as exc:  # noqa: BLE001 - the app's outbox and retry loop still finish its steps
+            log.error("held %s could not be sent: %s", request_id, exc)
+
+    async def _route_now(self, run_id: str, product_id: str, request_id: str, kind: str,
+                         virtual_now: str | None, payload: Any, release: bool = True) -> DeliverResult:
         for attempt in (1, 2):
             live = await asyncio.to_thread(self.store.version_get, run_id, product_id)
             if live is None:
@@ -136,13 +168,16 @@ class Versions:
                 await asyncio.sleep(1.0)
             finally:
                 self.in_flight[key] -= 1
-        await asyncio.to_thread(self.store.release_delivery, run_id, request_id)
+        if release:
+            await asyncio.to_thread(self.store.release_delivery, run_id, request_id)
         raise RuntimeError("no version of the product is reachable; retry")
 
     async def _send(self, live: dict[str, Any], request_id: str, kind: str,
                     virtual_now: str | None, payload: Any) -> DeliverResult:
         body = {"request_id": request_id, "kind": kind, "virtual_now": virtual_now, "payload": payload}
-        wait_s = max(1.0, self.deadline_s - self.margin_s)
+        # Answer well inside the deadline: Sim Hours seemed to give up at about 60 s in run 1 (TK-137),
+        # whatever the scenario's deadline. The app keeps working; its outbox finishes the steps.
+        wait_s = max(1.0, min(self.deadline_s - self.margin_s, self.answer_within_s))
         async with httpx2.AsyncClient(timeout=httpx2.Timeout(wait_s, connect=3.0)) as http:
             try:
                 r = await http.post(f"http://127.0.0.1:{live['port']}/deliver", json=body)
