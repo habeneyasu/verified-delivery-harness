@@ -12,7 +12,7 @@ import pytest
 
 from harness.config import ConfigError, Settings, load_settings
 from harness.db import Store
-from harness.security import SignatureMiddleware, sign
+from harness.security import SignatureMiddleware, sign, sign_webhook
 
 # ---- settings ----------------------------------------------------------------
 
@@ -23,9 +23,14 @@ def test_dotenv_is_read_and_environment_wins(tmp_path: Path) -> None:
     assert (s.secret, s.port) == ("from-file", 8123)
 
 
+def test_signing_secret_name_wins_over_the_old_name(tmp_path: Path) -> None:
+    env = {"SIMHOURS_SIGNING_SECRET": "from-sim-hours", "SIMHOURS_SECRET": "old"}
+    assert load_settings(env=env, dotenv_path=tmp_path / "none").secret == "from-sim-hours"
+
+
 @pytest.mark.parametrize(
     "env",
-    [{}, {"SIMHOURS_SECRET": "replace-me"}, {"SIMHOURS_SECRET": "x", "PORT": "abc"}, {"SIMHOURS_SECRET": "x", "PORT": "0"}],
+    [{}, {"SIMHOURS_SECRET": "replace-me"}, {"SIMHOURS_SIGNING_SECRET": "replace-me"}, {"SIMHOURS_SECRET": "x", "PORT": "abc"}, {"SIMHOURS_SECRET": "x", "PORT": "0"}],
 )
 def test_bad_settings_refuse_to_start(env: dict[str, str], tmp_path: Path) -> None:
     with pytest.raises(ConfigError):
@@ -104,6 +109,63 @@ def test_tampered_body_gets_401() -> None:
 
 def test_health_needs_no_credentials() -> None:
     assert _post(path="/health", headers={}).status_code == 200
+
+
+# ---- Standard Webhooks (what Sim Hours actually sends) ----------------------------
+
+WH_SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+
+
+def _wh_app(calls: list[bytes]) -> SignatureMiddleware:
+    async def counting(scope, receive, send):
+        message = await receive()
+        calls.append(message["body"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"answer-%d" % len(calls)})
+
+    return SignatureMiddleware(counting, WH_SECRET, clock=lambda: NOW)
+
+
+def _wh_posts(app: SignatureMiddleware, *requests: tuple[bytes, dict[str, str]]) -> list[httpx.Response]:
+    async def go() -> list[httpx.Response]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            return [await c.post("/mcp", content=b, headers=h) for b, h in requests]
+
+    return asyncio.run(go())
+
+
+def test_standard_webhook_passes_and_bad_ones_get_401() -> None:
+    calls: list[bytes] = []
+    good = sign_webhook(WH_SECRET, BODY, "msg_1", NOW)
+    stale = sign_webhook(WH_SECRET, BODY, "msg_2", NOW - 301)
+    wrong = sign_webhook("whsec_" + "A" * 32, BODY, "msg_3", NOW)
+    no_id = {k: v for k, v in sign_webhook(WH_SECRET, BODY, "msg_4", NOW).items() if k != "webhook-id"}
+    r = _wh_posts(_wh_app(calls), (BODY, good), (BODY, stale), (BODY, wrong), (BODY, no_id), (BODY + b" ", good))
+    assert [x.status_code for x in r] == [200, 401, 401, 401, 401]
+    assert calls == [BODY]
+
+
+def test_repeated_webhook_id_gets_the_first_response_without_running_again() -> None:
+    calls: list[bytes] = []
+    h1 = sign_webhook(WH_SECRET, BODY, "msg_dup", NOW)
+    h2 = sign_webhook(WH_SECRET, BODY, "msg_other", NOW)
+    r = _wh_posts(_wh_app(calls), (BODY, h1), (BODY, h1), (BODY, h2))
+    assert [x.text for x in r] == ["answer-1", "answer-1", "answer-2"]
+    assert len(calls) == 2
+
+
+def test_repeated_webhook_id_at_the_same_moment_runs_once() -> None:
+    calls: list[bytes] = []
+    app = _wh_app(calls)
+    h = sign_webhook(WH_SECRET, BODY, "msg_race", NOW)
+
+    async def go() -> list[str]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            rs = await asyncio.gather(*(c.post("/mcp", content=BODY, headers=h) for _ in range(5)))
+        return [x.text for x in rs]
+
+    assert asyncio.run(go()) == ["answer-1"] * 5
+    assert len(calls) == 1
 
 
 # ---- store -------------------------------------------------------------------

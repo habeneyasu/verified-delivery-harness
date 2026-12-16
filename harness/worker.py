@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import re
 import shutil
 from collections import defaultdict
 from pathlib import Path
@@ -27,7 +28,7 @@ from harness.front_door import REPO_URL
 from harness.gate import run_gate
 from harness.mold import ChangeNotUnderstood, change_mold, discover_mold, load_mold, mold_path, parse_time
 from harness.records import BUILD_HARNESS, commit_sha, ledger, release
-from harness.versions import Versions
+from harness.versions import STUB, Versions
 from harness.world import WorldClient, WorldError
 
 log = logging.getLogger("harness.worker")
@@ -38,11 +39,14 @@ class OrderFailed(Exception):
     pass
 
 
-def script_for(product_id: str) -> Any:
-    """The discovery script for a client. Wednesday has one: Halden Trail."""
+def script_for(product_id: str) -> Any | None:
+    """The discovery script for a client. Wednesday has one: Halden Trail. None = rehearsal (a stub product)."""
     if "halden" in product_id:
         return importlib.import_module("harness.halden_trail.script")
-    raise OrderFailed(f"no discovery script for {product_id!r}")
+    return None
+
+
+SHA = re.compile(r"[0-9a-f]{7,64}")
 
 
 class Worker:
@@ -85,6 +89,9 @@ class Worker:
         await self._capture_world(order, world)
         script = script_for(pid)
         sha = commit_sha()
+        if script is None:
+            await self._stub(order, world, "1", sha)
+            return
 
         await self._state(order, "discovering", "discovery: asking the client's people")
         path = await discover_mold(world, order, script.QUESTIONS, script.FIELDS, script.RULES, self.records)
@@ -107,8 +114,7 @@ class Worker:
         await self.versions.switch(run, pid, "1")
         ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version="1", port=port, commit_sha=sha)
 
-        rel = {"product_id": pid, "version": "1", "repo_url": REPO_URL, "commit_sha": sha,
-               "notes": f"Refund desk v1, mold v{mold['version']}. Build: {BUILD_HARNESS}."}
+        rel = self._release(pid, "1", sha, f"Refund desk v1, mold v{mold['version']}. Build: {BUILD_HARNESS}.")
         await world.read("mark_build_complete", {"order_id": oid, "release": rel})
         release(self.records, pid, "1", sha, oid, run, order.get("virtual_now"))
         ledger(self.records, pid, "release", order_id=oid, run_id=run, version="1", commit_sha=sha)
@@ -126,6 +132,9 @@ class Worker:
         if live is None:
             raise OrderFailed(f"{pid} has no live version in run {run} to change")
         version = str(int(live["version"]) + 1)
+        if script is None:
+            await self._stub(order, world, version, sha)
+            return
 
         await self._state(order, "building", f"build: mold for v{version} from the change order")
         year = parse_time(order.get("virtual_now") or "").year
@@ -146,11 +155,47 @@ class Worker:
         ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version=version, port=port,
                replaced=old, commit_sha=sha)
 
-        await world.read("report_change_live", {"order_id": oid, "version": version, "commit_sha": sha})
+        rel = self._release(pid, version, sha, f"Refund desk v{version}, mold v{mold['version']}.")
+        await world.read("report_change_live", self._change_live(oid, rel))
         release(self.records, pid, version, sha, oid, run, order.get("virtual_now"))
-        rel = {"product_id": pid, "version": version, "repo_url": REPO_URL, "commit_sha": sha}
         ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, commit_sha=sha)
         await self._state(order, "live", f"live: v{version} serving", release=rel)
+
+    # ---- rehearsal (a client with no discovery script, e.g. the contract check) ----------------
+
+    async def _stub(self, order: dict[str, Any], world: WorldClient, version: str, sha: str) -> None:
+        """No discovery, no gate: start an echo version so the release, webhook and change paths can be tried."""
+        pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        await self._state(order, "deploying", f"rehearsal: no script for {pid}; deploying stub v{version}")
+        port = await self.versions.start(run, pid, version, oid, STUB, sha, None)
+        old = await self.versions.switch(run, pid, version)
+        ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version=version, port=port, stub=True)
+        rel = self._release(pid, version, sha, "Rehearsal stub: answers every delivery, changes nothing.")
+        if order["kind"] == "new_product":
+            await world.read("mark_build_complete", {"order_id": oid, "release": rel})
+        else:
+            await world.read("report_change_live", self._change_live(oid, rel))
+        ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, replaced=old, stub=True)
+        await self._state(order, "live", f"live: stub v{version} serving", release=rel)
+
+    def _release(self, pid: str, version: str, sha: str, notes: str) -> dict[str, Any]:
+        """The release record Sim Hours expects (its Release schema): only valid fields, no nulls."""
+        rel: dict[str, Any] = {"product_id": pid, "version": version, "repo_url": REPO_URL, "notes": notes[:1800]}
+        if SHA.fullmatch(sha or ""):
+            rel["commit_sha"] = sha
+        base = self.settings.public_url
+        if base:
+            rel["webhook_url"] = f"{base}/webhooks/{pid}"
+            rel["endpoints"] = {"health": f"{base}/health", "mcp": f"{base}/mcp"}
+        return rel
+
+    @staticmethod
+    def _change_live(order_id: str, rel: dict[str, Any]) -> dict[str, Any]:
+        args = {"order_id": order_id, "version": rel["version"]}
+        for key in ("commit_sha", "endpoints"):
+            if key in rel:
+                args[key] = rel[key]
+        return args
 
     # ---- stages ------------------------------------------------------------------------
 

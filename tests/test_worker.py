@@ -191,3 +191,31 @@ def test_captures_never_hold_tokens() -> None:
     assert found == {"world": {"mcp_url": "u", "factory_token": "<redacted>", "app_token": "<redacted>"},
                      "model_gateway": {"api_key": "<redacted>", "base_url": "b"},
                      "payload": [{"secret": "<redacted>", "text": "hi"}]}
+
+
+def test_rehearsal_order_deploys_a_stub_and_sends_a_full_release(tmp_path: Path) -> None:
+    """A client with no discovery script (the contract check): stub v1, mark_build_complete, change -> v2."""
+    store = Store(tmp_path / "h.db")
+    store.init()
+    world = LifecycleWorld()
+    versions = Versions(store, deadline_s=30, records_dir=tmp_path)
+    settings = Settings(secret="s", db_path=tmp_path / "h.db", extra_hosts=("abc.trycloudflare.com",))
+    worker = Worker(store, versions, settings, records_dir=tmp_path, gate=_failing_gate, connect=lambda: world.server)
+    shop = {**order("new_product", "c1", "2026-01-05T09:00:00Z"), "product_id": "contract-check-shop"}
+    try:
+        store.save_order(shop, {"accepted": True})
+        asyncio.run(worker.run("c1"))
+        assert store.get_order("c1")["state"] == "live", store.get_order("c1")["note"]
+        name, args = world.calls[-1]
+        assert name == "mark_build_complete"
+        rel = args["release"]
+        assert rel["webhook_url"] == "https://abc.trycloudflare.com/webhooks/contract-check-shop"
+        assert rel["endpoints"]["health"] == "https://abc.trycloudflare.com/health"
+        assert None not in rel.values()
+
+        store.save_order({**shop, "order_id": "c2", "kind": "change"}, {"accepted": True})
+        asyncio.run(worker.run("c2"))
+        assert store.get_order("c2")["state"] == "live"
+        assert world.calls[-1][0] == "report_change_live" and world.calls[-1][1]["version"] == "2"
+    finally:
+        versions.stop_all()

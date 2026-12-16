@@ -16,6 +16,7 @@ because no version is live. Later steps plug in through the two hooks
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -24,7 +25,7 @@ from typing import Any, Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator, model_serializer
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -76,18 +77,35 @@ class SubmitOrderResult(BaseModel):
     message: str
 
 
+def _text(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
 class OrderStatusResult(BaseModel):
+    """No nulls in answers: the contract check's output schema refuses them (task 6)."""
+
     state: OrderState
-    stage: str | None = None
-    note: str | None = None
-    release: dict[str, Any] | None = None
+    stage: str = ""
+    note: str = ""
+    release: dict[str, Any] | None = None  # left out of the answer until there is a release
+
+    _texts = field_validator("stage", "note", mode="before")(lambda v: _text(v))
+
+    @model_serializer(mode="wrap")
+    def _without_release_until_released(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("release") is None:
+            data.pop("release", None)
+        return data
 
 
 class DeliverResult(BaseModel):
     request_id: str
     status: DeliverStatus
-    served_by_version: str | None = None
-    summary: str
+    served_by_version: str = ""  # "" when no version served it (e.g. rejected before routing)
+    summary: str = ""
+
+    _texts = field_validator("served_by_version", "summary", mode="before")(lambda v: _text(v))
 
 
 # Hooks filled in by later steps.
@@ -105,7 +123,7 @@ async def _not_live(
     run_id: str, product_id: str, request_id: str, kind: str, virtual_now: str | None, payload: Any
 ) -> DeliverResult:
     return DeliverResult(
-        request_id=request_id, status="rejected", served_by_version=None, summary="product has no live version yet"
+        request_id=request_id, status="rejected", summary="product has no live version yet"
     )
 
 
@@ -123,6 +141,7 @@ def build_app(
     store.init()
 
     server = MCPServer(name=HARNESS_NAME, version=HARNESS_VERSION)
+    background: set[asyncio.Task] = set()  # webhook work in flight
 
     @server.tool(description="Who this harness is (Factory contract v1).")
     async def describe() -> DescribeResult:
@@ -194,6 +213,10 @@ def build_app(
     ) -> DeliverResult:
         capture(settings.db_path.parent, "deliver", {"product_id": product_id, "request_id": request_id, "kind": kind,
                                                      "virtual_now": virtual_now, "payload": payload})
+        return await process(product_id, request_id, kind, virtual_now, payload)
+
+    async def process(product_id: str, request_id: str, kind: str, virtual_now: str | None, payload: Any) -> DeliverResult:
+        """deliver and the webhooks share this: claim once, route to the live version, keep the first result."""
         run_id = await asyncio.to_thread(store.run_for_product, product_id)
         if run_id is None:
             return DeliverResult(request_id=request_id, status="rejected", summary=f"unknown product {product_id!r}")
@@ -227,15 +250,45 @@ def build_app(
         log.info("deliver %s run=%s kind=%s -> %s", request_id, run_id, kind, first["status"])
         return DeliverResult(**first)
 
+    @server.custom_route("/webhooks/{product_id}", methods=["POST"])
+    async def webhook(request: Request) -> JSONResponse:
+        """approval.decided, refund.settled, ... (the release's webhook_url). Signed and de-duplicated by
+        the middleware (webhook-id); answered at once, processed in the background like a delivery."""
+        product_id = request.path_params["product_id"]
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            return JSONResponse({"received": False, "reason": "body is not JSON"}, status_code=400)
+        body = body if isinstance(body, dict) else {"data": body}
+        kind = str(body.get("type") or body.get("kind") or body.get("event") or "webhook")
+        data = body.get("data") if isinstance(body.get("data"), dict) else body.get("payload", body)
+        request_id = request.headers.get("webhook-id") or str(body.get("id") or body.get("request_id") or "")
+        virtual_now = body.get("virtual_now") or (data.get("virtual_now") if isinstance(data, dict) else None)
+        capture(settings.db_path.parent, "webhook", {"product_id": product_id, "webhook_id": request_id, "body": body})
+        if not request_id:
+            return JSONResponse({"received": False, "reason": "no webhook-id"}, status_code=400)
+
+        async def run() -> None:
+            try:
+                result = await process(product_id, f"wh:{request_id}", kind, virtual_now, data)
+                log.info("webhook %s %s -> %s", kind, request_id, result.status)
+            except Exception as exc:  # retried by the app's background loop or by Sim Hours
+                log.error("webhook %s %s failed: %s", kind, request_id, exc)
+
+        task = asyncio.create_task(run())
+        background.add(task)
+        task.add_done_callback(background.discard)
+        return JSONResponse({"received": True, "kind": kind})
+
     @server.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:
         return JSONResponse({"status": "ok", "name": HARNESS_NAME, "version": HARNESS_VERSION})
 
     allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     allowed_origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
-    if settings.public_host:
-        allowed_hosts += [settings.public_host, f"{settings.public_host}:*"]
-        allowed_origins += [f"https://{settings.public_host}"]
+    for host in filter(None, (settings.public_host, *settings.extra_hosts)):
+        allowed_hosts += [host, f"{host}:*"]
+        allowed_origins += [f"https://{host}"]
 
     http_app = server.streamable_http_app(
         streamable_http_path="/mcp",
