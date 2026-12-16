@@ -105,7 +105,7 @@ def test_submit_order_is_fast_and_same_order_id_is_one_order(harness: Harness) -
     assert first == {"accepted": True, "product_id": "halden-trail", "message": "new_product order accepted; queued"}
     again = harness.call("submit_order", {**ORDER, "client_name": "Someone Else"}).structured_content
     assert again == first
-    assert harness.new_orders.count("o1") == 1  # the worker hook ran once
+    assert harness.new_orders.count("run-1:o1") == 1  # the worker hook ran once (orders are keyed per run)
 
 
 def test_change_order_needs_product_id(harness: Harness) -> None:
@@ -188,3 +188,12 @@ def test_webhook_is_routed_once_as_a_delivery(harness: Harness) -> None:
 def test_unsigned_webhook_is_refused(harness: Harness) -> None:
     r = httpx2.post(harness.url + "/webhooks/halden-trail", content=b"{}", timeout=10)
     assert r.status_code == 401
+
+
+def test_same_order_id_in_a_new_run_is_a_new_order(harness: Harness) -> None:
+    """Sim Hours reuses order ids across runs (check-order-1 every contract-check run)."""
+    harness.call("submit_order", {**ORDER, "order_id": "reused-1", "run_id": "run-A"})
+    harness.call("submit_order", {**ORDER, "order_id": "reused-1", "run_id": "run-A"})  # same run: same order
+    harness.call("submit_order", {**ORDER, "order_id": "reused-1", "run_id": "run-B"})  # new run: new order
+    assert [o for o in harness.new_orders if o.endswith(":reused-1")] == ["run-A:reused-1", "run-B:reused-1"]
+    assert harness.call("order_status", {"order_id": "reused-1"}).structured_content["state"] == "queued"

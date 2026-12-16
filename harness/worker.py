@@ -85,6 +85,7 @@ class Worker:
 
     async def new_product(self, order: dict[str, Any]) -> None:
         pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        ext = order.get("ext_order_id") or oid  # the id Sim Hours knows
         world = self._factory(order)
         await self._capture_world(order, world)
         script = script_for(pid)
@@ -108,6 +109,7 @@ class Worker:
         await self._state(order, "testing", "gate: offline tests")
         await self._gate(order, "1", released, sha)
         await self._practice(order, world)
+        await self._hold(order)
 
         await self._state(order, "deploying", "deploy: start v1, check health, switch live")
         port = await self.versions.start(run, pid, "1", oid, str(released), sha, mold["version"])
@@ -115,8 +117,8 @@ class Worker:
         ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version="1", port=port, commit_sha=sha)
 
         rel = self._release(pid, "1", sha, f"Refund desk v1, mold v{mold['version']}. Build: {BUILD_HARNESS}.")
-        await world.read("mark_build_complete", {"order_id": oid, "release": rel})
-        release(self.records, pid, "1", sha, oid, run, order.get("virtual_now"))
+        await world.read("mark_build_complete", {"order_id": ext, "release": rel})
+        release(self.records, pid, "1", sha, ext, run, order.get("virtual_now"))
         ledger(self.records, pid, "release", order_id=oid, run_id=run, version="1", commit_sha=sha)
         await self._state(order, "live", "live: v1 serving", release=rel)
 
@@ -124,6 +126,7 @@ class Worker:
 
     async def change(self, order: dict[str, Any]) -> None:
         pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        ext = order.get("ext_order_id") or oid  # the id Sim Hours knows
         world = self._factory(order)
         await self._capture_world(order, world)
         script = script_for(pid)
@@ -156,8 +159,8 @@ class Worker:
                replaced=old, commit_sha=sha)
 
         rel = self._release(pid, version, sha, f"Refund desk v{version}, mold v{mold['version']}.")
-        await world.read("report_change_live", self._change_live(oid, rel))
-        release(self.records, pid, version, sha, oid, run, order.get("virtual_now"))
+        await world.read("report_change_live", self._change_live(ext, rel))
+        release(self.records, pid, version, sha, ext, run, order.get("virtual_now"))
         ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, commit_sha=sha)
         await self._state(order, "live", f"live: v{version} serving", release=rel)
 
@@ -166,15 +169,16 @@ class Worker:
     async def _stub(self, order: dict[str, Any], world: WorldClient, version: str, sha: str) -> None:
         """No discovery, no gate: start an echo version so the release, webhook and change paths can be tried."""
         pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        ext = order.get("ext_order_id") or oid  # the id Sim Hours knows
         await self._state(order, "deploying", f"rehearsal: no script for {pid}; deploying stub v{version}")
         port = await self.versions.start(run, pid, version, oid, STUB, sha, None)
         old = await self.versions.switch(run, pid, version)
         ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version=version, port=port, stub=True)
         rel = self._release(pid, version, sha, "Rehearsal stub: answers every delivery, changes nothing.")
         if order["kind"] == "new_product":
-            await world.read("mark_build_complete", {"order_id": oid, "release": rel})
+            await world.read("mark_build_complete", {"order_id": ext, "release": rel})
         else:
-            await world.read("report_change_live", self._change_live(oid, rel))
+            await world.read("report_change_live", self._change_live(ext, rel))
         ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, replaced=old, stub=True)
         await self._state(order, "live", f"live: stub v{version} serving", release=rel)
 
@@ -205,6 +209,25 @@ class Worker:
                version=version, passed=result["passed"], summary=result["summary"], commit_sha=sha)
         if not result["passed"]:
             raise OrderFailed(f"gate failed for v{version}: {result['summary']}")
+
+    async def _hold(self, order: dict[str, Any]) -> None:
+        """HOLD_BEFORE_DEPLOY=1: wait for data/GO (or hold_max_s) before v1 goes live.
+
+        Lets a person check the run's real tools and data on the practice copy and adjust the product code
+        (mounted into the container) before deployment. The order phase's virtual clock waits meanwhile.
+        """
+        if not self.settings.hold_before_deploy:
+            return
+        go = self.settings.db_path.parent / "GO"
+        go.unlink(missing_ok=True)  # each run waits for its own go
+        await self._state(order, "testing", f"hold: waiting for {go} before deploying")
+        ledger(self.records, order["product_id"], "hold", order_id=order["order_id"], run_id=order["run_id"])
+        waited = 0.0
+        while not go.exists() and waited < self.settings.hold_max_s:
+            await asyncio.sleep(2.0)
+            waited += 2.0
+        ledger(self.records, order["product_id"], "hold_released", order_id=order["order_id"],
+               run_id=order["run_id"], waited_s=round(waited), by="go file" if go.exists() else "time limit")
 
     async def _practice(self, order: dict[str, Any], world: WorldClient) -> None:
         """Reduced on Wednesday (GAPS G22): reset the practice services, read `view`, reset again.

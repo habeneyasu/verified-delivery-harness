@@ -165,3 +165,15 @@ def test_crash_between_send_and_done_resumes_with_the_same_key(store: Store) -> 
     run(Outbox(store, w.client(), "run-1").resume())  # after restart
     keys = [args["key"] for name, args in w.calls if name == "payments_refund"]
     assert keys == ["k1", "k1"] and w.refunds == {"k1": 172.0}  # sent twice, paid once
+
+
+def test_world_envelopes_are_unwrapped_and_service_errors_raise() -> None:
+    from harness.world import unwrap
+
+    assert unwrap({"ok": True, "data": {"run": 1}}) == ({"run": 1}, None)
+    assert unwrap({"ok": True, "data": {"status": "ok", "replayed": True, "response": {"ticket_ids": ["t1"]}}}) == (
+        {"ticket_ids": ["t1"]}, None)
+    assert unwrap({"status": "error", "replayed": False, "response": {"error": "exceeds_remaining"}}) == (
+        None, "exceeds_remaining")
+    assert unwrap({"ok": False, "error": "forbidden"}) == (None, "forbidden")
+    assert unwrap("plain text") == ("plain text", None)

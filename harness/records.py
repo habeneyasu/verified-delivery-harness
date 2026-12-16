@@ -12,12 +12,14 @@ processes can share a file. Records never hold tokens or secrets.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+log = logging.getLogger("harness.records")
 BUILD_HARNESS = "claude-code, directed by a person"  # Wednesday's honest build note (SPEC §2, §12)
 RELEASES_HEADER = "# Releases\n\n| Product | Version | Commit | Order | Run | Virtual time | Released at (UTC) |\n|---|---|---|---|---|---|---|\n"
 
@@ -36,12 +38,20 @@ def append_jsonl(path: Path, row: dict[str, Any]) -> None:
         os.close(fd)
 
 
+def _safe_append(path: Path, row: dict[str, Any]) -> None:
+    """A record that cannot be written is logged, never fatal: the order and the delivery go on."""
+    try:
+        append_jsonl(path, row)
+    except OSError as exc:
+        log.error("could not write record %s: %s", path, exc)
+
+
 def delivery(records_dir: Path, run_id: str, row: dict[str, Any]) -> None:
-    append_jsonl(records_dir / "deliveries" / f"{run_id}.jsonl", {"at": now_iso(), **row})
+    _safe_append(records_dir / "deliveries" / f"{run_id}.jsonl", {"at": now_iso(), **row})
 
 
 def ledger(records_dir: Path, product_id: str, stage: str, **fields: Any) -> None:
-    append_jsonl(records_dir / "ledger" / f"{product_id}.jsonl", {"at": now_iso(), "stage": stage, **fields})
+    _safe_append(records_dir / "ledger" / f"{product_id}.jsonl", {"at": now_iso(), "stage": stage, **fields})
 
 
 def gate_path(records_dir: Path, product_id: str, version: str) -> Path:
@@ -51,9 +61,14 @@ def gate_path(records_dir: Path, product_id: str, version: str) -> Path:
 def release(records_dir: Path, product_id: str, version: str, commit_sha: str, order_id: str, run_id: str,
             virtual_now: str | None) -> None:
     path = records_dir / "RELEASES.md"
-    if not path.exists() or path.stat().st_size == 0:
-        path.write_text(RELEASES_HEADER, encoding="utf-8")
-    with path.open("a", encoding="utf-8") as f:
+    try:
+        if not path.exists() or path.stat().st_size == 0:
+            path.write_text(RELEASES_HEADER, encoding="utf-8")
+        f = path.open("a", encoding="utf-8")
+    except OSError as exc:
+        log.error("could not write %s: %s", path, exc)
+        return
+    with f:
         f.write(f"| {product_id} | {version} | {commit_sha[:12]} | {order_id} | {run_id} | {virtual_now or ''} | {now_iso()} |\n")
 
 

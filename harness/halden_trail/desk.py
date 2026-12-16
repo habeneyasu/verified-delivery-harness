@@ -52,6 +52,7 @@ class Desk:
         self.store, self.world, self.run_id, self.product_id = store, world, run_id, product_id
         self.mold, self.reader, self.version = mold, reader, version
         self.outbox = Outbox(store, world, run_id)
+        self.tools: set[str] | None = None  # the run's tools (app token); None = unknown, try everything
 
     # ---- entry -------------------------------------------------------------------
 
@@ -119,25 +120,25 @@ class Desk:
 
     async def _decide_and_act(self, ticket_id: str, payload: dict[str, Any], virtual_now: str | None) -> dict[str, Any]:
         t = await sv.get_ticket(self.world, ticket_id)
-        opened_at = str(t["opened_at"] or virtual_now)
+        opened_at = str(t["opened_at"] or virtual_now or "")
         policy = policy_for(self.mold, opened_at)
         v = policy["values"]
+        opened = _parse(opened_at)
 
-        reading = await self._reading(ticket_id, t["text"])
+        reading = await self._reading(ticket_id, t["text"], opened_at)
         if reading is None:
-            d = Decision("hand_to_person", "with_person", ("R11",), (Action("note"),), policy_version=policy["version"],
-                         note="the message could not be read reliably")
-            return await self._act(ticket_id, None, d, opened_at, v)
+            return await self._hand_over(ticket_id, policy, opened_at, v, "the message could not be read reliably")
 
-        order_raw, identification = await self._identify(reading, t)
-        order = sv.to_order(order_raw) if order_raw else None
+        order_raw, identification = await self._identify(reading, t, payload)
+        order = sv.to_order(order_raw, reading, opened.date()) if order_raw else None
+        if order_raw and order is None:
+            return await self._hand_over(ticket_id, policy, opened_at, v, "the delivery date is not known")
         recent = 0
-        if order is not None:
-            email = sv.pick(order_raw, "customer_email", "email") or reading.get("email") or t["email"]
-            if email:
-                recent = await sv.customer_returns(self.world, str(email), int(v["returns_period_days"]))
+        if order is not None and t.get("customer"):
+            others = [x for x in await sv.tickets_for(self.world, str(t["customer"])) if x != ticket_id]
+            recent = len(others)  # earlier tickets from this customer stand in for earlier returns (GAPS)
         items = _match_items(reading, order_raw) if order_raw else ()
-        ticket = Ticket(ticket_id, _parse(opened_at), _to_reading(reading), identification, order, items, recent)
+        ticket = Ticket(ticket_id, opened, _to_reading(reading), identification, order, items, recent)
 
         d = decide(ticket, policy)
         for a in [a for a in d.actions if a.kind == "replacement"] if order else []:
@@ -145,6 +146,12 @@ class Desk:
                 d = decide(ticket, policy, replacement_unavailable=True)
                 break
         return await self._act(ticket_id, order.order_id if order else None, d, opened_at, v)
+
+    async def _hand_over(self, ticket_id: str, policy: dict[str, Any], opened_at: str, v: dict[str, Any],
+                         why: str) -> dict[str, Any]:
+        d = Decision("hand_to_person", "with_person", ("R11",), (Action("note"),), policy_version=policy["version"],
+                     note=why)
+        return await self._act(ticket_id, None, d, opened_at, v)
 
     async def _act(
         self, ticket_id: str, order_id: str | None, d: Decision, opened_at: str, v: dict[str, Any]
@@ -173,8 +180,6 @@ class Desk:
         approval_id = sv.approval_id_of(res)
         if approval_id:
             await asyncio.to_thread(self.store.approval_attach_id, self.run_id, ticket_id, approval_id)
-        tool, args, action = sv.step_note(ticket_id, f"Waiting for approval of ${amount:,.2f} in {v['approval_channel']} (R10).")
-        await self.outbox.do(ticket_id, action, tool, args, self._key(ticket_id, None, action))
         result = {"status": "deferred", "summary": f"waiting for approval of ${amount:,.2f} (R10)"}
         await asyncio.to_thread(
             self.store.save_decision, self.run_id, ticket_id,
@@ -188,7 +193,7 @@ class Desk:
         approval_id = str(sv.pick(payload, "approval_id", "id", default=""))
         event_id = sv.pick(payload, "event_id")
         approved = str(sv.pick(payload, "decision", "status", "outcome", "result", default="")).lower() in APPROVED
-        row = await self._approval_row(approval_id, sv.pick(payload, "ticket_id"))
+        row = await self._approval_row(approval_id, sv.pick(payload, "ticket_id", "subject"))
         if row is None:
             return {"status": "handled", "summary": f"unknown approval {approval_id}; nothing changed"}
         approval_id = row["approval_id"] or approval_id
@@ -207,10 +212,8 @@ class Desk:
                 result = {"status": "handled", "summary": "approved: " + _summary(d)}
             else:
                 sig = v.get("reply_signature") or "Halden Trail Support"
-                steps = [
-                    sv.step_reply(ticket_id, replies.rejected_reply(sig)),
-                    sv.step_status(ticket_id, "with_person"),
-                ]
+                steps = [sv.step_reply(ticket_id, replies.rejected_reply(sig)),
+                         *self._handoff_steps(ticket_id, v, "the refund approval was rejected")]
                 result = {"status": "handled", "summary": "approval rejected: handed to a person"}
             await self._write_ahead(ticket_id, steps)
             await asyncio.to_thread(
@@ -246,14 +249,14 @@ class Desk:
             raw = await sv.get_order(self.world, order_id) if order_id else None
         except WorldError:  # outage: keep the planned amounts (payments_refund still refuses over-cap)
             raw = None
-        if raw is None:
+        if raw is None or "remaining" not in raw:
             return d
-        order = sv.to_order(raw)
-        remaining = {l.line_id: money(l.price_paid - l.already_refunded) for l in order.lines}
+        left = sv._money(raw["remaining"])
         actions = []
         for a in d.actions:
-            if a.kind in ("refund", "credit") and a.line_id in remaining and a.amount is not None:
-                a = Action(a.kind, a.line_id, min(a.amount, remaining[a.line_id]))
+            if a.kind in ("refund", "refund_shipping") and a.amount is not None:
+                a = Action(a.kind, a.line_id, money(min(a.amount, max(left, ZERO))))
+                left -= a.amount
             actions.append(a)
         return Decision(**{**_fields(d), "actions": tuple(actions)})
 
@@ -263,26 +266,42 @@ class Desk:
         sig = v.get("reply_signature") or "Halden Trail Support"
         steps: list[tuple[str, dict, str]] = []
         if d.outcome == "hand_to_person":
-            return [sv.step_note(ticket_id, f"Handed to a person (R11): {d.note}"), sv.step_status(ticket_id, "with_person")]
+            return self._handoff_steps(ticket_id, v, d.note or ", ".join(d.clauses))
+        reason = f"Ticket {ticket_id}: {d.outcome} ({', '.join(d.clauses)})"
         if order_id:
             for a in d.actions:
                 if a.kind == "refund" and a.amount:
-                    steps.append(_keyed(sv.step_refund(order_id, a.line_id, a.amount), a.line_id))
+                    steps.append(_keyed(sv.step_refund(order_id, a.line_id, a.amount, reason), a.line_id))
                 elif a.kind == "refund_shipping" and a.amount:
                     steps.append(sv.step_refund_shipping(order_id, a.amount))
                 elif a.kind == "credit" and a.amount:
-                    steps.append(_keyed(sv.step_credit(order_id, a.line_id, a.amount), a.line_id))
+                    steps.append(_keyed(sv.step_credit(order_id, a.line_id, a.amount, reason), a.line_id))
                 elif a.kind == "exchange":
                     steps.append(_keyed(sv.step_exchange(order_id, a.line_id), a.line_id))
                 elif a.kind == "label":
                     steps.append(sv.step_label(order_id, a.amount or ZERO))
         steps.append(sv.step_reply(ticket_id, replies.reply_for(d, sig)))
-        steps.append(sv.step_status(ticket_id, d.status))
+        if d.status == "with_person":
+            steps += self._handoff_steps(ticket_id, v, ", ".join(d.clauses))
+        else:
+            steps.append(sv.step_status(ticket_id, d.status))
+        return steps
+
+    def _handoff_steps(self, ticket_id: str, v: dict[str, Any], why: str,
+                       suffix: str = "") -> list[tuple[str, dict, str]]:
+        """A person takes over: the mold's hand-off status, and a post to the team's channel if one is known."""
+        steps = [sv.step_status(ticket_id, str(v.get("handoff_status") or "open"), "status" + suffix)]
+        if v.get("handoff_channel"):
+            steps.append(sv.step_post(str(v["handoff_channel"]), f"Ticket {ticket_id} needs a person: {why}.",
+                                      "handoff" + suffix))
         return steps
 
     async def _write_ahead(self, ticket_id: str, steps: list[tuple[str, dict, str]]) -> None:
         """Save every step before sending any (a crash then resumes the rest with the same keys)."""
         for tool, args, action in steps:
+            if not await self._available(tool):
+                log.info("ticket %s: %s skipped, the run has no %s", ticket_id, action, tool)
+                continue
             line = action.split(":", 1)[1] if ":" in action else None
             key = self._key(ticket_id, line, action.split(":", 1)[0])
             await asyncio.to_thread(self.store.outbox_add, self.run_id, key, ticket_id, action, {"tool": tool, "args": args})
@@ -301,13 +320,29 @@ class Desk:
                 result = {"error": str(exc)}
                 failed.add(row["ticket_id"])
             await asyncio.to_thread(self.store.outbox_done, self.run_id, key, result)
+        values = self.mold["policies"][-1]["values"]
         for tid in failed:
-            for tool, args, action in (sv.step_note(tid, "A step was refused by the system; please review.", "note_refused"),
-                                       sv.step_status(tid, "with_person", "status_refused")):
-                await self.outbox.do(tid, action, tool, args, self._key(tid, None, action))
+            for tool, args, action in self._handoff_steps(tid, values, "a step was refused by the system", "_refused"):
+                if not await self._available(tool):
+                    continue
+                try:
+                    await self.outbox.do(tid, action, tool, args, self._key(tid, None, action))
+                except WorldError as exc:  # never loop on a refused hand-off
+                    log.error("hand-off for ticket %s refused too: %s", tid, exc)
+
+    async def _available(self, tool: str) -> bool:
+        if self.tools is None:
+            try:
+                self.tools = {t["name"] for t in await self.world.list_tools()}
+            except Exception as exc:  # noqa: BLE001 - unknown: try every tool
+                log.warning("could not list the run's tools: %s", exc)
+                return True
+        return tool in self.tools
 
     async def _replacement_unavailable(self, ticket_id: str, order_id: str, line_id: str | None) -> bool:
         tool, args, action = sv.step_replacement(order_id, line_id or "-")
+        if not await self._available(tool):
+            return True  # the run cannot send a replacement: the refund path applies
         key = self._key(ticket_id, line_id, action)
         try:
             res = await self.outbox.do(ticket_id, action, tool, args, key)
@@ -320,31 +355,37 @@ class Desk:
             await asyncio.to_thread(self.store.outbox_done, self.run_id, key, res)
         return sv.out_of_stock(res)
 
-    async def _reading(self, ticket_id: str, text: str) -> dict[str, Any] | None:
+    async def _reading(self, ticket_id: str, text: str, opened_at: str = "") -> dict[str, Any] | None:
         stored = await asyncio.to_thread(self.store.get_ticket, self.run_id, ticket_id)
         if stored and stored["reading"]:
             return stored["reading"]  # one reading per ticket: the same facts give the same decision
-        reading = await self.reader.read(text) if self.reader else None
+        dated = f"[message received {opened_at[:10]}]\n{text}" if opened_at else text
+        reading = await self.reader.read(dated) if self.reader else None
         if reading is not None:
             await asyncio.to_thread(self.store.save_reading, self.run_id, ticket_id, reading)
             if reading.get("instruction_to_software"):
                 log.warning("ticket %s contains an instruction to the software; ignored", ticket_id)
         return reading
 
-    async def _identify(self, reading: dict[str, Any], t: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
-        number = reading.get("order_number") or t["order_number"]
-        if number:
-            raw = await sv.get_order(self.world, str(number))
-            if raw:
-                return raw, "ok"
-        email = reading.get("email") or t["email"]
-        if email:
-            found = await sv.find_orders(self.world, str(email))
-            if len(found) == 1:
-                oid = sv.pick(found[0], "order_id", "id")
-                full = await sv.get_order(self.world, str(oid)) if oid else None
-                return (full or found[0]), "ok"
-            if len(found) > 1:
+    async def _identify(self, reading: dict[str, Any], t: dict[str, Any],
+                        payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        for number in (sv.pick(payload, "order_id"), t["order_number"], reading.get("order_number")):
+            if number:
+                raw = await sv.get_order(self.world, str(number))
+                if raw:
+                    return raw, "ok"
+        if t.get("customer"):  # no order id given: the customer's other tickets may name exactly one order
+            orders = set()
+            for other in (await sv.tickets_for(self.world, str(t["customer"])))[:5]:
+                if other != t["ticket_id"]:
+                    number = (await sv.get_ticket(self.world, other)).get("order_number")
+                    if number:
+                        orders.add(str(number))
+            if len(orders) == 1:
+                raw = await sv.get_order(self.world, orders.pop())
+                if raw:
+                    return raw, "ok"
+            if len(orders) > 1:
                 return None, "ambiguous"
         return None, "missing"
 

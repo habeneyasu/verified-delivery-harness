@@ -41,7 +41,8 @@ Role = Literal["factory", "app"]
 # Tools only the factory token may call (Factory contract v1, "The world's tools").
 FACTORY_ONLY = frozenset({"ask_person", "mark_build_complete", "report_change_live", "practice_reset"})
 
-RETRYABLE = re.compile(r"\b503\b|unavailable|temporar|timeout|try again", re.IGNORECASE)
+RETRYABLE = re.compile(r"\b503\b|unavailable|temporar|timeout|try again|brownout|overload|rate.?limit|busy",
+                       re.IGNORECASE)
 DEFAULT_BACKOFF_S = (0.5, 1.0, 2.0)  # 3 retries after the first attempt (SPEC §8)
 
 
@@ -83,6 +84,25 @@ def _parse(result: Any) -> Any:
         return json.loads(text)
     except ValueError:
         return text
+
+
+def unwrap(parsed: Any) -> tuple[Any, str | None]:
+    """The world's envelopes -> (answer, error code or None).
+
+    Run tools:     {"ok": true, "data": ...}          / {"ok": false, "error": ...}
+    Service tools: {"status": "ok", "replayed": false, "response": {...}, "tool": ...}
+                   {"status": "error", "response": {"error": "order_unknown"}, ...}
+    """
+    if isinstance(parsed, dict) and "ok" in parsed:
+        if parsed["ok"] is False:
+            return None, str(parsed.get("error") or parsed)
+        parsed = parsed.get("data", parsed)
+    if isinstance(parsed, dict) and "status" in parsed and "response" in parsed:
+        if parsed["status"] != "ok":
+            resp = parsed.get("response")
+            return None, str(resp.get("error") if isinstance(resp, dict) and resp.get("error") else resp or parsed["status"])
+        return parsed["response"], None
+    return parsed, None
 
 
 class WorldClient:
@@ -139,9 +159,13 @@ class WorldClient:
                 last = f"{type(exc).__name__}: {exc}"
             else:
                 parsed = _parse(result)
-                if not result.is_error and not (isinstance(parsed, dict) and parsed.get("ok") is False):
-                    return parsed.get("data", parsed) if isinstance(parsed, dict) and "ok" in parsed else parsed
-                last = str(parsed.get("error", parsed) if isinstance(parsed, dict) else parsed)
+                if not result.is_error:
+                    found, error = unwrap(parsed)
+                    if error is None:
+                        return found
+                    last = error
+                else:
+                    last = str(parsed.get("error", parsed) if isinstance(parsed, dict) else parsed)
                 if not RETRYABLE.search(last):
                     raise WorldError(f"{tool}: {last}")
             if attempt < attempts:

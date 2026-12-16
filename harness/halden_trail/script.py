@@ -60,6 +60,7 @@ QUESTIONS: list[Question] = [
     Q("sam-errors", "sam", "What errors should we expect from the help desk or payments systems, and how should we handle them?"),
     Q("sam-approvals", "sam", "Where do approval requests go, and how will we hear the decision? Can a decision arrive more than once?", ("R10",)),
     Q("sam-timezone", "sam", "Which time zone should we use when counting the days between delivery and a ticket?"),
+    Q("rosa-handoff", "rosa", "When the software passes a ticket to your team, how should it do that: which help desk status should it set, and should it post in a team chat channel? Which channel?", ("R11",)),
     # Closing question to each person
     *[
         Q(f"{p}-anything-else", p, "Is there anything we have not asked that would change how a refund ticket should be decided?")
@@ -85,7 +86,12 @@ FIELDS: list[FieldSpec] = [
     F("returns_period_days", ("tomas-repeat", "rosa-to-person"), days, 90, ("R11",)),
     F("reply_signature", ("ivy-replies",), quoted, "Halden Trail Support"),
     F("day_count_timezone", ("sam-timezone",),
-      choice({"UTC": ("utc",), "America/Denver": ("denver", "mountain")}), "UTC"),
+      choice({"America/New_York": ("eastern", "new york", " et ", " et.", "(et)", " est ", " est.", " edt ", " edt."), "UTC": ("utc",),
+              "America/Denver": ("denver", "mountain")}),
+      "America/New_York"),  # the shift runs in US Eastern (scenario brief)
+    F("handoff_status", ("rosa-handoff",),
+      choice({"pending": ("pending",), "open": ("open",)}), "open", ("R11",)),
+    F("handoff_channel", ("rosa-handoff",), channel, None, ("R11",)),
     F("injury_before_identification", ("rosa-injury-no-id",),
       choice({True: ("straight to", "right away", "immediately", "our team", "my team"), False: ("ask first", "order details first")}),
       True, ("R11", "R9")),
