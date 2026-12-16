@@ -25,6 +25,8 @@ class Settings:
     public_host: str = ""
     extra_hosts: tuple[str, ...] = ()  # other public hosts, e.g. a Cloudflare quick tunnel
     public_url_override: str = ""  # PUBLIC_URL; else https://<first EXTRA_HOSTS or PUBLIC_HOST>
+    hold_before_deploy: bool = False  # HOLD_BEFORE_DEPLOY=1: a new product waits for data/GO before v1 goes live
+    hold_max_s: float = 3000.0  # then it deploys anyway
 
     @property
     def public_url(self) -> str:
@@ -101,6 +103,7 @@ def load_settings(
         public_host=merged.get("PUBLIC_HOST", "").strip(),
         extra_hosts=tuple(h.strip() for h in merged.get("EXTRA_HOSTS", "").split(",") if h.strip()),
         public_url_override=merged.get("PUBLIC_URL", "").strip(),
+        hold_before_deploy=merged.get("HOLD_BEFORE_DEPLOY", "0").strip() == "1",
         db_path=db_path,
         kill_at_start=merged.get("HARNESS_KILL", "0").strip() == "1",
         kill_file=db_path.parent / "KILL",

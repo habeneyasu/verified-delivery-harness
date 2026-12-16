@@ -175,7 +175,8 @@ def build_app(
 
         answer = SubmitOrderResult(accepted=True, product_id=pid, message=f"{kind} order accepted; queued")
         order = {
-            "order_id": order_id,
+            "order_id": f"{run_id}:{order_id}",  # Sim Hours reuses order ids across runs: one order per run
+            "ext_order_id": order_id,
             "run_id": run_id,
             "kind": kind,
             "product_id": pid,
@@ -191,12 +192,12 @@ def build_app(
             "submit_order %s run=%s kind=%s product=%s new=%s", order_id, run_id, kind, stored["product_id"], is_new
         )
         if is_new and on_new_order is not None:
-            on_new_order(order_id)  # must return at once; the worker runs in the background
+            on_new_order(order["order_id"])  # must return at once; the worker runs in the background
         return SubmitOrderResult(**stored)
 
     @server.tool(description="State of an order: queued, discovering, building, testing, deploying, live or failed.")
     async def order_status(order_id: str) -> OrderStatusResult:
-        order = await asyncio.to_thread(store.get_order, order_id)
+        order = await asyncio.to_thread(store.order_by_ext, order_id)
         if order is None:
             raise ToolError(f"unknown order_id {order_id!r}")  # an expected error: clean message, no traceback
         return OrderStatusResult(

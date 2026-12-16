@@ -160,7 +160,8 @@ class Store:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
             for table, column in (("tickets", "payload_json TEXT"), ("tickets", "virtual_now TEXT"),
-                                  ("versions", "order_id TEXT"), ("versions", "mold_path TEXT")):
+                                  ("versions", "order_id TEXT"), ("versions", "mold_path TEXT"),
+                                  ("orders", "ext_order_id TEXT")):
                 try:  # databases made before these columns
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
                 except sqlite3.OperationalError:
@@ -181,8 +182,9 @@ class Store:
                 return _loads(row["answer_json"]), False
             conn.execute(
                 """INSERT INTO orders (order_id, run_id, kind, product_id, client_name, request_text,
-                                       world_json, virtual_now, gateway_json, answer_json, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                       world_json, virtual_now, gateway_json, answer_json, created_at, updated_at,
+                                       ext_order_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     order["order_id"],
                     order["run_id"],
@@ -196,6 +198,7 @@ class Store:
                     _dumps(answer),
                     now,
                     now,
+                    order.get("ext_order_id") or order["order_id"],
                 ),
             )
             return answer, True
@@ -209,6 +212,15 @@ class Store:
         for col in ("world_json", "gateway_json", "release_json", "answer_json"):
             order[col.removesuffix("_json")] = _loads(order.pop(col))
         return order
+
+    def order_by_ext(self, ext_order_id: str) -> dict[str, Any] | None:
+        """order_status carries only Sim Hours' order id: the latest run's order with that id."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT order_id FROM orders WHERE ext_order_id = ? OR order_id = ? ORDER BY created_at DESC LIMIT 1",
+                (ext_order_id, ext_order_id),
+            ).fetchone()
+        return None if row is None else self.get_order(row["order_id"])
 
     def update_order(
         self,

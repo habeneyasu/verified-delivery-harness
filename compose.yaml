@@ -27,6 +27,7 @@ services:
       - ./ledger:/app/ledger             # one line per stage
       - ./gate:/app/gate                 # gate results per version
       - ./RELEASES.md:/app/RELEASES.md   # release rows (touch it first: a missing file becomes a folder)
+      - ./harness:/app/harness:ro        # product code: app versions started later load edits without a rebuild
     restart: unless-stopped
     stop_grace_period: 35s               # main.py gives in-flight requests 30 s
 

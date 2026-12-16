@@ -38,12 +38,18 @@ RETRY_EVERY_S = 5.0
 
 
 class EchoDesk:
-    """Test stand-in for a product: sleeps, logs what it processed, answers 'handled'."""
+    """Stand-in product (tests and rehearsals): logs what it processed, answers 'handled', changes nothing.
 
-    def __init__(self, version: str, log_file: Path) -> None:
-        self.version, self.log_file = version, log_file
+    With a world client (rehearsal), it first reads the delivery's ticket and its order's payments,
+    read-only, and records the answers in captures.jsonl: the real shapes, while the run is open.
+    """
+
+    def __init__(self, version: str, log_file: Path, world: Any = None, capture_dir: Path | None = None) -> None:
+        self.version, self.log_file, self.world, self.capture_dir = version, log_file, world, capture_dir
 
     async def handle(self, kind: str, payload: Any, virtual_now: str | None) -> dict[str, Any]:
+        if self.world is not None and isinstance(payload, dict) and payload.get("ticket_id"):
+            await self._peek(payload)
         await asyncio.sleep(float((payload or {}).get("sleep", 0.05)))
         with self.log_file.open("a") as f:
             f.write(json.dumps({"version": self.version, "request_id": (payload or {}).get("request_id"), "at": time.time()}) + "\n")
@@ -51,6 +57,20 @@ class EchoDesk:
 
     async def retry_pending(self) -> None:
         return None
+
+    async def _peek(self, payload: dict[str, Any]) -> None:
+        from harness.capture import capture
+
+        calls = [("helpdesk_get_ticket", {"ticket_id": str(payload["ticket_id"])})]
+        if payload.get("order_id"):
+            calls += [("payments_get", {"order_id": str(payload["order_id"])}),
+                      ("helpdesk_search", {"query": str(payload["order_id"])})]
+        for tool, args in calls:
+            try:
+                found: Any = await self.world.read(tool, args)
+            except Exception as exc:  # noqa: BLE001 - a rehearsal read must never fail the delivery
+                found = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+            capture(self.capture_dir, f"peek:{tool}", {"args": args, "result": found})
 
 
 def build(desk: Any, version: str, records_dir: Path | None = None, run_id: str = "") -> Starlette:
@@ -126,7 +146,13 @@ def build(desk: Any, version: str, records_dir: Path | None = None, run_id: str 
 
 def make_desk(args: argparse.Namespace, store: Store) -> Any:
     if args.desk == "echo":
-        return EchoDesk(args.version, Path(args.echo_log))
+        order = store.get_order(args.order_id) if args.mold == "stub" else None
+        if order is None:
+            return EchoDesk(args.version, Path(args.echo_log))
+        from harness.world import WorldClient
+
+        world = WorldClient(order["world"], "app", backoff_s=(0.3,))  # rehearsal: read-only peeks
+        return EchoDesk(args.version, Path(args.echo_log), world, Path(args.db).parent)
     from harness.halden_trail.desk import Desk
     from harness.mold import load_mold
     from harness.reading import reader_from

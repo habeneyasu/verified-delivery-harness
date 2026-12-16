@@ -219,3 +219,24 @@ def test_rehearsal_order_deploys_a_stub_and_sends_a_full_release(tmp_path: Path)
         assert world.calls[-1][0] == "report_change_live" and world.calls[-1][1]["version"] == "2"
     finally:
         versions.stop_all()
+
+
+def test_hold_waits_for_the_go_file(tmp_path: Path) -> None:
+    store = Store(tmp_path / "h.db")
+    store.init()
+    settings = Settings(secret="s", db_path=tmp_path / "h.db", hold_before_deploy=True, hold_max_s=20)
+    worker = Worker(store, Versions(store), settings, records_dir=tmp_path)
+    o = order("new_product", "o1", "2026-12-14T08:00:00Z")
+    store.save_order(o, {"accepted": True})
+
+    async def scenario() -> float:
+        task = asyncio.create_task(worker._hold(store.get_order("o1")))
+        await asyncio.sleep(2.5)
+        assert not task.done() and "hold" in store.get_order("o1")["stage"]
+        (tmp_path / "GO").touch()
+        started = asyncio.get_running_loop().time()
+        await asyncio.wait_for(task, 5)
+        return asyncio.get_running_loop().time() - started
+
+    assert asyncio.run(scenario()) < 3
+    assert ledger(tmp_path)[-2:] == ["hold", "hold_released"]
