@@ -149,9 +149,11 @@ class SignatureMiddleware:
         secret: str,
         max_skew_s: int = 300,
         clock: Callable[[], float] = time.time,
+        webhook_secrets: Callable[[str], list[str]] | None = None,
     ) -> None:
         self.app = app
         self.secret = secret
+        self.webhook_secrets = webhook_secrets  # product id -> its runs' webhook_secret (signs /webhooks/<id>)
         self.max_skew_s = max_skew_s
         self.clock = clock
         self.seen: dict[str, tuple[float, asyncio.Future]] = {}  # webhook-id -> (time, first response)
@@ -179,7 +181,16 @@ class SignatureMiddleware:
             headers.setdefault(name.decode("latin-1").lower(), value.decode("latin-1"))
 
         if "webhook-signature" in headers:
-            reason = verify_webhook(self.secret, headers, bytes(body), self.clock(), self.max_skew_s)
+            secrets = [self.secret]
+            if scope["path"].startswith("/webhooks/") and self.webhook_secrets is not None:
+                try:
+                    secrets += self.webhook_secrets(scope["path"].removeprefix("/webhooks/").strip("/"))
+                except Exception as exc:  # noqa: BLE001 - the endpoint secret still applies
+                    log.error("could not load webhook secrets: %s", exc)
+            for s in secrets:
+                reason = verify_webhook(s, headers, bytes(body), self.clock(), self.max_skew_s)
+                if reason is None:
+                    break
         else:
             reason = verify(
                 self.secret,

@@ -203,6 +203,19 @@ class Store:
             )
             return answer, True
 
+    def webhook_secrets(self, product_id: str) -> list[str]:
+        """The webhook_secret of this product's latest orders: Sim Hours signs webhooks to the app with it."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT world_json FROM orders WHERE product_id = ? ORDER BY created_at DESC LIMIT 5", (product_id,)
+            ).fetchall()
+        out = []
+        for (w,) in rows:
+            secret = (json.loads(w) or {}).get("webhook_secret")
+            if secret and secret not in out:
+                out.append(secret)
+        return out
+
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
@@ -476,6 +489,26 @@ class Store:
                 "UPDATE tickets SET payload_json = ?, virtual_now = ? WHERE run_id = ? AND ticket_id = ?",
                 (_dumps(payload), virtual_now, run_id, ticket_id),
             )
+
+    def change_in_flight(self, run_id: str, product_id: str, max_age_s: float = 600.0) -> bool:
+        """A change order for this product is accepted but not yet live (or failed). Stale ones are ignored."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """SELECT 1 FROM orders WHERE run_id = ? AND product_id = ? AND kind = 'change'
+                   AND state IN ('queued', 'discovering', 'building', 'testing', 'deploying')
+                   AND updated_at > ? LIMIT 1""",
+                (run_id, product_id, self.clock() - max_age_s),
+            ).fetchone()
+        return row is not None
+
+    def approvals_pending(self, run_id: str) -> list[dict[str, Any]]:
+        """Approvals requested (id known) and not yet decided: the background loop asks for their status."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT ticket_id, approval_id FROM approvals WHERE run_id = ? AND state = 'pending' AND approval_id IS NOT NULL",
+                (run_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def undecided_tickets(self, run_id: str) -> list[dict[str, Any]]:
         """Tickets received but not yet decided (deferred during an outage), for a background retry."""

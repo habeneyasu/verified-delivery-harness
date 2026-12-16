@@ -240,3 +240,49 @@ def test_hold_waits_for_the_go_file(tmp_path: Path) -> None:
 
     assert asyncio.run(scenario()) < 3
     assert ledger(tmp_path)[-2:] == ["hold", "hold_released"]
+
+
+def test_retry_file_reruns_only_failed_orders(tmp_path: Path) -> None:
+    store = Store(tmp_path / "h.db")
+    store.init()
+    worker = Worker(store, Versions(store), Settings(secret="s", db_path=tmp_path / "h.db"), records_dir=tmp_path)
+    for oid, state in (("o-failed", "failed"), ("o-live", "live")):
+        store.save_order(order("new_product", oid, "2026-12-14T08:00:00Z"), {"accepted": True})
+        store.update_order(oid, state, state)
+    (tmp_path / "RETRY").write_text("o-failed\no-live\nunknown\n")
+    submitted: list[str] = []
+    worker.submit = submitted.append  # type: ignore[method-assign]
+    assert worker.resume_marked() == ["o-failed"] and submitted == ["o-failed"]
+    assert not (tmp_path / "RETRY").exists() and worker.resume_marked() == []
+
+
+def test_delivery_during_a_change_is_deferred_and_finished_after_it_goes_live(tmp_path: Path) -> None:
+    """Run 1, TK-120: a ticket dated after the change reached v1 while v2 was being built."""
+    from harness.front_door import DeliverResult
+
+    store = Store(tmp_path / "h.db")
+    store.init()
+    store.save_order(order("change", "c1", "2026-12-14T20:00:00Z"), {"accepted": True})
+    store.update_order("c1", "building", "building")
+    v = Versions(store, change_wait_s=10)
+    sent: list[str] = []
+
+    async def fake_route_now(run_id, product_id, request_id, kind, virtual_now, payload, release=True):
+        sent.append(request_id)
+        return DeliverResult(request_id=request_id, status="handled", served_by_version="2", summary="ok")
+
+    v._route_now = fake_route_now  # type: ignore[method-assign]
+    store.version_get = lambda run_id, pid: {"version": "1"}  # type: ignore[method-assign]
+
+    async def scenario():
+        r = await v.route("run-1", "halden-trail", "TK-120", "ticket.created", None, {"ticket_id": "TK-120"})
+        assert r.status == "deferred" and sent == []
+        await asyncio.sleep(1.2)
+        assert sent == []  # still building: held
+        store.update_order("c1", "live", "live")
+        await asyncio.sleep(1.0)
+        assert sent == ["TK-120"]  # finished by the new version
+        r2 = await v.route("run-1", "halden-trail", "TK-121", "ticket.created", None, {})
+        assert r2.status == "handled"  # no change in flight: straight through
+
+    asyncio.run(scenario())

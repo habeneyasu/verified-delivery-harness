@@ -197,3 +197,40 @@ def test_same_order_id_in_a_new_run_is_a_new_order(harness: Harness) -> None:
     harness.call("submit_order", {**ORDER, "order_id": "reused-1", "run_id": "run-B"})  # new run: new order
     assert [o for o in harness.new_orders if o.endswith(":reused-1")] == ["run-A:reused-1", "run-B:reused-1"]
     assert harness.call("order_status", {"order_id": "reused-1"}).structured_content["state"] == "queued"
+
+
+def test_webhook_signed_with_the_runs_webhook_secret_is_accepted(tmp_path) -> None:
+    """Sim Hours signs webhooks to the app with the order's world.webhook_secret, not the endpoint secret."""
+    import asyncio, base64, json as _json, secrets as _s, time as _t
+    from harness.security import SignatureMiddleware, sign_webhook
+
+    run_secret = "whsec_" + base64.b64encode(_s.token_bytes(24)).decode()
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    mw = SignatureMiddleware(app, "whsec_" + base64.b64encode(b"endpoint-secret-xxxxxxxxx").decode(),
+                             webhook_secrets=lambda pid: [run_secret] if pid == "halden-trail" else [])
+
+    def call(path: str) -> int:
+        body = _json.dumps({"type": "approval.decided"}).encode()
+        ts = int(_t.time())
+        headers = sign_webhook(run_secret, body, "msg_" + path[-3:], ts)
+        scope = {"type": "http", "method": "POST", "path": path,
+                 "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]}
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(m):
+            sent.append(m)
+
+        asyncio.run(mw(scope, receive, send))
+        return sent[0]["status"]
+
+    assert call("/webhooks/halden-trail") == 200
+    assert call("/webhooks/other-shop") == 401  # another product's secret does not open this one

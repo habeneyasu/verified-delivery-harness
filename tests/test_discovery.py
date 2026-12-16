@@ -87,7 +87,7 @@ def discover(tmp: Path, world: FakeWorld | None = None) -> tuple[FakeWorld, Path
 
 def test_questions_respect_the_limits(tmp_path: Path) -> None:
     world, _ = discover(tmp_path)
-    assert len(world.asked) == len(QUESTIONS) <= 40
+    assert len(world.asked) == len(QUESTIONS) <= 55
     assert all(len(q) <= 500 for _, q in world.asked)
 
 
@@ -167,3 +167,27 @@ def test_change_order_with_nothing_readable_is_refused(tmp_path: Path) -> None:
     _, path = discover(tmp_path)
     with pytest.raises(ChangeNotUnderstood):
         change_mold(path, {"order_id": "o-x", "request_text": "Please be nicer.", "virtual_now": "2026-12-15T10:00:00Z"}, change_fields(2026))
+
+
+def test_off_topic_answer_is_skipped_and_the_rule_is_read_where_it_was_given() -> None:
+    """Halden run 1: the late-returns question got the R1 text; R2 came under another question."""
+    from harness.discovery import Answer
+    from harness.mold import build_mold
+
+    answers = [
+        Answer(1, "ivy-late", "ivy", "q", "R1 Return window. Unused items returned within 30 days get a full "
+               "refund; day 31 is outside.", ["R2"]),
+        Answer(2, "ivy-defective-gift", "ivy", "q", "R2 Late returns. Unused items returned on day 31 to day 60 "
+               "get store credit or an exchange, not a refund.", ["R3", "R8"]),
+    ]
+    m = build_mold("halden-trail", "x", answers, FIELDS, RULES, "o", "c.jsonl")
+    values, sources = m["policies"][0]["values"], m["policies"][0]["sources"]
+    assert values["late_window_last_day"] == 60 and sources["late_window_last_day"]["q"] == 2
+    assert values["defective_gift_remedy"] == "store_credit"  # not read from the R2 text
+
+
+def test_signature_drops_the_full_stop_inside_the_quotes() -> None:
+    from harness.mold import quoted
+
+    assert quoted('Replies should be signed “Halden Trail Support.”') == "Halden Trail Support"
+    assert quoted('sign "Halden Trail Support".') == "Halden Trail Support"

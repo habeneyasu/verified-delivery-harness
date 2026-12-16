@@ -219,3 +219,9 @@ def test_day_count_uses_the_policy_time_zone() -> None:
     late_evening_denver = datetime(2026, 12, 15, 3, 0, tzinfo=timezone.utc)  # Dec 14, 20:00 in Denver
     assert day_count(date(2026, 12, 1), late_evening_denver, "UTC") == 14
     assert day_count(date(2026, 12, 1), late_evening_denver, "America/Denver") == 13
+
+
+def test_late_gift_gets_credit_not_an_offer() -> None:
+    d = decide(ticket("70", date(2026, 10, 30), gift=True), V1)  # day 45: R2, and R8 leaves no choice
+    assert d.outcome == "credit" and d.status == "solved" and "R8" in d.clauses
+    assert [(a.kind, a.amount) for a in d.money_actions()] == [("credit", D("62.00"))]
