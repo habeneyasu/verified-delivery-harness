@@ -301,4 +301,5 @@ def build_app(
             allowed_origins=allowed_origins,
         ),
     )
-    return SignatureMiddleware(http_app, settings.secret, settings.max_clock_skew_s)
+    return SignatureMiddleware(http_app, settings.secret, settings.max_clock_skew_s,
+                               webhook_secrets=store.webhook_secrets)

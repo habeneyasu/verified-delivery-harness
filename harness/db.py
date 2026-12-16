@@ -203,6 +203,19 @@ class Store:
             )
             return answer, True
 
+    def webhook_secrets(self, product_id: str) -> list[str]:
+        """The webhook_secret of this product's latest orders: Sim Hours signs webhooks to the app with it."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT world_json FROM orders WHERE product_id = ? ORDER BY created_at DESC LIMIT 5", (product_id,)
+            ).fetchall()
+        out = []
+        for (w,) in rows:
+            secret = (json.loads(w) or {}).get("webhook_secret")
+            if secret and secret not in out:
+                out.append(secret)
+        return out
+
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
