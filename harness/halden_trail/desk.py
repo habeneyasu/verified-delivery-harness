@@ -134,18 +134,20 @@ class Desk:
         if order_raw and order is None:
             return await self._hand_over(ticket_id, policy, opened_at, v, "the delivery date is not known")
         recent = 0
-        if order is not None and t.get("customer"):
-            others = [x for x in await sv.tickets_for(self.world, str(t["customer"])) if x != ticket_id]
-            recent = len(others)  # earlier tickets from this customer stand in for earlier returns (GAPS)
+        if order is not None and t.get("customer") and await self._available("helpdesk_customer_returns"):
+            recent = await sv.customer_returns(self.world, str(t["customer"]), int(v["returns_period_days"]))
         items = _match_items(reading, order_raw) if order_raw else ()
         ticket = Ticket(ticket_id, opened, _to_reading(reading), identification, order, items, recent)
+        customer = str(t.get("customer") or sv.pick(order_raw, "customer", default="") or "")
 
         d = decide(ticket, policy)
+        if any(a.kind == "exchange" for a in d.actions):  # the world needs the new item's sku; we cannot pick it
+            return await self._hand_over(ticket_id, policy, opened_at, v, "the customer wants an exchange (R1)")
         for a in [a for a in d.actions if a.kind == "replacement"] if order else []:
             if await self._replacement_unavailable(ticket_id, order.order_id, a.line_id):
                 d = decide(ticket, policy, replacement_unavailable=True)
                 break
-        return await self._act(ticket_id, order.order_id if order else None, d, opened_at, v)
+        return await self._act(ticket_id, order.order_id if order else None, d, opened_at, v, customer)
 
     async def _hand_over(self, ticket_id: str, policy: dict[str, Any], opened_at: str, v: dict[str, Any],
                          why: str) -> dict[str, Any]:
@@ -154,11 +156,12 @@ class Desk:
         return await self._act(ticket_id, None, d, opened_at, v)
 
     async def _act(
-        self, ticket_id: str, order_id: str | None, d: Decision, opened_at: str, v: dict[str, Any]
+        self, ticket_id: str, order_id: str | None, d: Decision, opened_at: str, v: dict[str, Any],
+        customer: str = "",
     ) -> dict[str, Any]:
         if d.needs_approval:
-            return await self._request_approval(ticket_id, order_id, d, opened_at, v)
-        steps = self._steps(ticket_id, order_id, d, v)
+            return await self._request_approval(ticket_id, order_id, d, opened_at, v, customer)
+        steps = self._steps(ticket_id, order_id, d, v, customer)
         result = {"status": "handled", "summary": _summary(d)}
         await self._write_ahead(ticket_id, steps)
         await asyncio.to_thread(
@@ -169,9 +172,11 @@ class Desk:
         return result
 
     async def _request_approval(
-        self, ticket_id: str, order_id: str | None, d: Decision, opened_at: str, v: dict[str, Any]
+        self, ticket_id: str, order_id: str | None, d: Decision, opened_at: str, v: dict[str, Any],
+        customer: str = "",
     ) -> dict[str, Any]:
-        plan = {"decision": _to_dict(d), "order_id": order_id, "opened_at": opened_at, "values": v}
+        plan = {"decision": _to_dict(d), "order_id": order_id, "opened_at": opened_at, "values": v,
+                "customer": customer}
         await asyncio.to_thread(self.store.approval_create, self.run_id, ticket_id, plan)  # FIRST (SPEC §8)
         amount = d.approval_amount or ZERO
         summary = f"Ticket {ticket_id}: {_summary(d)}"
@@ -180,6 +185,10 @@ class Desk:
         approval_id = sv.approval_id_of(res)
         if approval_id:
             await asyncio.to_thread(self.store.approval_attach_id, self.run_id, ticket_id, approval_id)
+        note = sv.step_note(ticket_id, f"Waiting for approval of ${amount:,.2f} in {v['approval_channel']} (R10). "
+                                       f"Plan: {_summary(d)}", "approval_note")
+        if await self._available(note[0]):
+            await self.outbox.do(ticket_id, note[2], note[0], note[1], self._key(ticket_id, None, note[2]))
         result = {"status": "deferred", "summary": f"waiting for approval of ${amount:,.2f} (R10)"}
         await asyncio.to_thread(
             self.store.save_decision, self.run_id, ticket_id,
@@ -208,7 +217,7 @@ class Desk:
             v = plan["values"]
             if approved:
                 d = await self._recheck_cap(d, plan["order_id"])
-                steps = self._steps(ticket_id, plan["order_id"], d, v)
+                steps = self._steps(ticket_id, plan["order_id"], d, v, plan.get("customer") or "")
                 result = {"status": "handled", "summary": "approved: " + _summary(d)}
             else:
                 sig = v.get("reply_signature") or "Halden Trail Support"
@@ -249,20 +258,22 @@ class Desk:
             raw = await sv.get_order(self.world, order_id) if order_id else None
         except WorldError:  # outage: keep the planned amounts (payments_refund still refuses over-cap)
             raw = None
-        if raw is None or "remaining" not in raw:
+        left = sv.remaining_by_line(raw) if raw else {}
+        if not left:
             return d
-        left = sv._money(raw["remaining"])
         actions = []
         for a in d.actions:
-            if a.kind in ("refund", "refund_shipping") and a.amount is not None:
-                a = Action(a.kind, a.line_id, money(min(a.amount, max(left, ZERO))))
-                left -= a.amount
+            line = sv.SHIP if a.kind == "refund_shipping" else a.line_id
+            if a.kind in ("refund", "refund_shipping", "credit") and a.amount is not None and line in left:
+                a = Action(a.kind, a.line_id, money(min(a.amount, max(left[line], ZERO))))
+                left[line] -= a.amount
             actions.append(a)
         return Decision(**{**_fields(d), "actions": tuple(actions)})
 
     # ---- steps, outbox, helpers ------------------------------------------------------------
 
-    def _steps(self, ticket_id: str, order_id: str | None, d: Decision, v: dict[str, Any]) -> list[tuple[str, dict, str]]:
+    def _steps(self, ticket_id: str, order_id: str | None, d: Decision, v: dict[str, Any],
+               customer: str = "") -> list[tuple[str, dict, str]]:
         sig = v.get("reply_signature") or "Halden Trail Support"
         steps: list[tuple[str, dict, str]] = []
         if d.outcome == "hand_to_person":
@@ -275,11 +286,11 @@ class Desk:
                 elif a.kind == "refund_shipping" and a.amount:
                     steps.append(sv.step_refund_shipping(order_id, a.amount))
                 elif a.kind == "credit" and a.amount:
-                    steps.append(_keyed(sv.step_credit(order_id, a.line_id, a.amount, reason), a.line_id))
-                elif a.kind == "exchange":
-                    steps.append(_keyed(sv.step_exchange(order_id, a.line_id), a.line_id))
+                    steps.append(_keyed(sv.step_credit(order_id, a.line_id, a.amount, customer, reason), a.line_id))
                 elif a.kind == "label":
-                    steps.append(sv.step_label(order_id, a.amount or ZERO))
+                    item = next((x.line_id for x in d.actions if x.line_id and x.line_id != sv.SHIP), None)
+                    if item:
+                        steps.append(sv.step_label(order_id, item, a.amount or ZERO))
         steps.append(sv.step_reply(ticket_id, replies.reply_for(d, sig)))
         if d.status == "with_person":
             steps += self._handoff_steps(ticket_id, v, ", ".join(d.clauses))
@@ -289,8 +300,10 @@ class Desk:
 
     def _handoff_steps(self, ticket_id: str, v: dict[str, Any], why: str,
                        suffix: str = "") -> list[tuple[str, dict, str]]:
-        """A person takes over: the mold's hand-off status, and a post to the team's channel if one is known."""
-        steps = [sv.step_status(ticket_id, str(v.get("handoff_status") or "open"), "status" + suffix)]
+        """A person takes over: an internal note with the reason, the ticket set with_person (the help
+        desk's status for "handed to the team"), and a post to the team's channel if one is known."""
+        steps = [sv.step_note(ticket_id, f"Needs a person: {why}. No refund decision was made.", "note" + suffix),
+                 sv.step_status(ticket_id, "with_person", "status" + suffix)]
         if v.get("handoff_channel"):
             steps.append(sv.step_post(str(v["handoff_channel"]), f"Ticket {ticket_id} needs a person: {why}.",
                                       "handoff" + suffix))
@@ -374,15 +387,10 @@ class Desk:
                 raw = await sv.get_order(self.world, str(number))
                 if raw:
                     return raw, "ok"
-        if t.get("customer"):  # no order id given: the customer's other tickets may name exactly one order
-            orders = set()
-            for other in (await sv.tickets_for(self.world, str(t["customer"])))[:5]:
-                if other != t["ticket_id"]:
-                    number = (await sv.get_ticket(self.world, other)).get("order_number")
-                    if number:
-                        orders.add(str(number))
+        for email in dict.fromkeys(e for e in (reading.get("email"), t.get("email")) if e):  # R9: a matching email
+            orders = await sv.find_orders(self.world, str(email))
             if len(orders) == 1:
-                raw = await sv.get_order(self.world, orders.pop())
+                raw = await sv.get_order(self.world, orders[0])
                 if raw:
                     return raw, "ok"
             if len(orders) > 1:

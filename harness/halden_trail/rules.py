@@ -224,7 +224,7 @@ def decide(ticket: Ticket, policy: dict[str, Any], replacement_unavailable: bool
         shipping = money(order.shipping_fee - order.shipping_refunded)  # R5 + R6 on shipping
         if shipping > ZERO:
             kind = "refund_shipping" if any(p.outcome == "refund" for p in error_money) else "credit"
-            actions.append(Action(kind, error_money[0].line_id if kind == "credit" else None, shipping))
+            actions.append(Action(kind, "SHIP" if kind == "credit" else None, shipping))  # the shipping line
         clauses.append("R5")
     if any(p.outcome in ("refund", "credit", "replace", "exchange") for p in plans):
         label_fee = fee if pays_label else ZERO
@@ -289,6 +289,8 @@ def _plan_line(
             return _LinePlan(line.line_id, "credit", ["R8"] + _amount_clauses(line, item, amount), amount)
         return _LinePlan(line.line_id, "refund", ["R1"] + _amount_clauses(line, item, amount), amount)
     if day <= int(v["late_window_last_day"]):
+        if order.gift:  # R8: a gift recipient gets store credit only, so there is no choice to offer
+            return _LinePlan(line.line_id, "credit", ["R2", "R8"] + _amount_clauses(line, item, amount), amount)
         return _LinePlan(line.line_id, "offer", ["R2"] + _amount_clauses(line, item, amount), amount)
     return _LinePlan(line.line_id, "decline", ["R2"])
 

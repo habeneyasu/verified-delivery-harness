@@ -9,6 +9,8 @@ Each entry: what, why it matters, status.
 - G1 deliver stub, G4 no watchdog, G20 no retry loop: done in task 5a (`harness/versions.py`, `harness/app.py`).
 - G2 no order worker, G14 discovery not called: done in task 5b (`harness/worker.py`).
 - G8 payload shapes, G10 token header, G11 retryable errors, G17 shipping refund: settled by the contract check and rehearsal runs (task 6): real tool names and arguments, Bearer token, service errors as `status: error` envelopes, refunds per order in cents.
+- G26 returns history, G27 money-only orders, G28 missing tools: Halden has `helpdesk_customer_returns`, `payments_get_order` with lines, and every tool the desk uses (task 6c, from the practice copy).
+- G24 (partly): a failed order can be re-run from its saved conversation with `data/RETRY` and a restart; no question is asked twice (task 6c).
 - G15 mold overwritten: each released mold is also kept as `products/<id>/mold.v<N>.yaml`; v1 runs from its own copy (task 5b).
 
 ## Open
@@ -28,9 +30,9 @@ Each entry: what, why it matters, status.
 | G23 | The gate checks the brief's examples against the mold, so it catches only values those examples exercise: a misread label fee or window fails, but an approval limit of $300 instead of $250 passes (E2 is $412; the boundary test is $250) | A misread limit could ship | Read the mold's `sources` after discovery; add boundary examples per value on Friday |
 | G24 | An order the front door restarts in the middle of (discovering … deploying) is not resumed; it stays in that state | A restart during the build loses the order | Don't restart during discovery or deploy; resuming orders is Friday's work |
 | G25 | Model cost is not recorded: only model name and tokens per reading (free tier, no price) | §12 asks for cost | Accepted for Wednesday |
-| G26 | "More than 3 returns in 90 days" is approximated by the customer's other help-desk tickets (the world has no returns history tool) | A customer with many non-return tickets could be sent to a person | Check against run 1's debrief |
-| G27 | When payments give only money (paid, refunded, remaining), the order is one line priced at what was paid; delivery date, final sale and gift come from the customer's message (the reading). An unknown delivery date hands the ticket to a person | Multi-item orders and kit parts cannot be priced; a misread date changes the day count | Read Halden's practice data during the deploy hold; adjust services if it has items |
-| G28 | Steps whose tool the run does not offer (exchange, replacement, return label) are skipped; with no replacement tool, the refund path applies | If the scenario expects one of these, a miss | Halden's tool list is captured at run start |
+| G29 | An exchange needs the new item's sku, which the desk cannot choose (a different size, a different item), so an exchange request goes to a person | Fewer tickets close without the team | Accepted for Wednesday |
+| G30 | `payments_label(free=false)` is called and the $8 fee is also taken off the refund (R5). If the label tool itself charges the customer, the fee is taken twice | A refund $8 short | Unverified: a write on the practice copy would settle it |
+| G31 | Days are counted from the ticket's `created_at`; the brief counts from `virtual_now`. They differ only when a ticket is delivered on a later local day than it was opened | An off-by-one at a window edge | Accepted for Wednesday |
 | G9 | Wednesday's refund desk is written by Claude Code under a person's direction, not by the harness's agents | Not yet a "dark factory" build | Disclosed; Friday's work |
 
 ## What the harness needs by Friday (not in scope for Wednesday)

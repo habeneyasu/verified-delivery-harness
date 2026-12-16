@@ -132,6 +132,34 @@ def _answered(a: Answer | None) -> bool:
     )
 
 
+RULE_LABEL = re.compile(r"\b(R\d{1,2})\s+[A-Z][a-z]")
+
+
+def rule_tags(text: str) -> set[str]:
+    """Rules an answer quotes by label ("R2 Late returns. ..."); empty if it quotes none."""
+    return set(RULE_LABEL.findall(text))
+
+
+def _candidates(f: FieldSpec, by_id: dict[str, Answer], answers: list[Answer]) -> list[Answer]:
+    """Answers to read a field from, in order.
+
+    People sometimes answer a question with a different rule than the one asked about, and
+    give the asked-about rule later, under another question. So: the field's own answers
+    first, unless they quote only other rules; then any answer that quotes the field's rules.
+    """
+    want = set(f.rules)
+    out: list[Answer] = []
+    for qid in f.question_ids:
+        a = by_id.get(qid)
+        if _answered(a):
+            tags = rule_tags(a.answer)
+            if not tags or not want or tags & want:
+                out.append(a)
+    if want:
+        out += [a for a in answers if a not in out and _answered(a) and rule_tags(a.answer) & want]
+    return out
+
+
 def build_mold(
     product_id: str,
     request_text: str,
@@ -152,13 +180,11 @@ def build_mold(
             value_sources[f.name] = {"base": True, "reason": "not part of the base policy; set by a change order"}
             continue
         found = None
-        for qid in f.question_ids:
-            a = by_id.get(qid)
-            if _answered(a):
-                v = f.extract(a.answer)
-                if v is not None:
-                    found = (v, _source(a))
-                    break
+        for a in _candidates(f, by_id, answers):
+            v = f.extract(a.answer)
+            if v is not None:
+                found = (v, _source(a))
+                break
         if found:
             values[f.name], value_sources[f.name] = found
         else:

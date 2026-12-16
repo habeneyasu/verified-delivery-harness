@@ -90,8 +90,8 @@ FIELDS: list[FieldSpec] = [
               "America/Denver": ("denver", "mountain")}),
       "America/New_York"),  # the shift runs in US Eastern (scenario brief)
     F("handoff_status", ("rosa-handoff",),
-      choice({"pending": ("pending",), "open": ("open",)}), "open", ("R11",)),
-    F("handoff_channel", ("rosa-handoff",), channel, None, ("R11",)),
+      choice({"pending": ("pending",), "open": ("open",)}), "open"),  # how, not which: no rule tag
+    F("handoff_channel", ("rosa-handoff",), channel, None),
     F("injury_before_identification", ("rosa-injury-no-id",),
       choice({True: ("straight to", "right away", "immediately", "our team", "my team"), False: ("ask first", "order details first")}),
       True, ("R11", "R9")),
@@ -103,7 +103,7 @@ FIELDS: list[FieldSpec] = [
       True, ("R3", "R5")),
     F("defective_gift_remedy", ("ivy-defective-gift",),
       choice({"store_credit": ("store credit only", "credit only", "only store credit"), "replace_or_refund": ("replacement", "replace")}),
-      "store_credit", ("R3", "R8")),
+      "store_credit", ("R8",)),  # R3 alone says nothing about gifts
     F("worn_returnable", ("ivy-worn",),
       choice({False: ("cannot", "can't", "not accepted", "no,", "not returnable"), True: ("can be returned", "accepted")}),
       False, ("R1", "R2")),

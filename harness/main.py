@@ -48,7 +48,8 @@ def main() -> int:
     worker = Worker(store, versions, settings, records_dir=settings.records_dir)
     try:
         uvicorn.run(
-            build_app(settings, store, on_new_order=worker.submit, route_delivery=versions.route),
+            _on_start(build_app(settings, store, on_new_order=worker.submit, route_delivery=versions.route),
+                      worker.resume_marked),
             host="0.0.0.0",
             port=settings.port,
             log_level="info",
@@ -57,6 +58,20 @@ def main() -> int:
     finally:
         versions.stop_all()  # app processes stop with the harness
     return 0
+
+
+def _on_start(app, hook):
+    """Run hook once, inside the server's event loop, before the first request (ASGI lifespan)."""
+    started = False
+
+    async def wrapped(scope, receive, send):
+        nonlocal started
+        if not started:
+            started = True
+            hook()
+        await app(scope, receive, send)
+
+    return wrapped
 
 
 if __name__ == "__main__":

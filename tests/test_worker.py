@@ -240,3 +240,17 @@ def test_hold_waits_for_the_go_file(tmp_path: Path) -> None:
 
     assert asyncio.run(scenario()) < 3
     assert ledger(tmp_path)[-2:] == ["hold", "hold_released"]
+
+
+def test_retry_file_reruns_only_failed_orders(tmp_path: Path) -> None:
+    store = Store(tmp_path / "h.db")
+    store.init()
+    worker = Worker(store, Versions(store), Settings(secret="s", db_path=tmp_path / "h.db"), records_dir=tmp_path)
+    for oid, state in (("o-failed", "failed"), ("o-live", "live")):
+        store.save_order(order("new_product", oid, "2026-12-14T08:00:00Z"), {"accepted": True})
+        store.update_order(oid, state, state)
+    (tmp_path / "RETRY").write_text("o-failed\no-live\nunknown\n")
+    submitted: list[str] = []
+    worker.submit = submitted.append  # type: ignore[method-assign]
+    assert worker.resume_marked() == ["o-failed"] and submitted == ["o-failed"]
+    assert not (tmp_path / "RETRY").exists() and worker.resume_marked() == []

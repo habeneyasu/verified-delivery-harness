@@ -65,6 +65,29 @@ class Worker:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
+    def resume_marked(self) -> list[str]:
+        """At startup: re-run failed orders named in data/RETRY (one order key per line), then remove it.
+
+        Discovery resumes from the saved conversation, so no question is asked twice; the mold is
+        rebuilt with the current code, then gate, practice, hold and deploy run as usual.
+        """
+        marker = self.settings.db_path.parent / "RETRY"
+        if not marker.exists():
+            return []
+        keys = [k.strip() for k in marker.read_text(encoding="utf-8").splitlines() if k.strip()]
+        marker.unlink()
+        started = []
+        for key in keys:
+            order = self.store.get_order(key)
+            if order is None or order["state"] != "failed":
+                log.warning("RETRY: %s skipped (%s)", key, "unknown" if order is None else order["state"])
+                continue
+            log.info("RETRY: re-running order %s", key)
+            ledger(self.records, order["product_id"], "retry", order_id=key, run_id=order["run_id"])
+            self.submit(key)
+            started.append(key)
+        return started
+
     async def run(self, order_id: str) -> None:
         order = await asyncio.to_thread(self.store.get_order, order_id)
         if order is None:
