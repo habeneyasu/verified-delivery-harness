@@ -31,6 +31,7 @@ from harness.front_door import DeliverResult
 
 log = logging.getLogger("harness.versions")
 Key = tuple[str, str, str]  # run_id, product_id, version
+STUB = "stub"  # mold_path of a rehearsal version (no discovery script for the client)
 
 
 def _free_port() -> int:
@@ -63,9 +64,14 @@ class Versions:
     async def start(self, run_id: str, product_id: str, version: str, order_id: str, mold_path: str,
                     commit_sha: str | None = None, mold_version: int | None = None) -> int:
         port = _free_port()
+        desk = self.desk
+        extra = list(self.extra_args)
+        if str(mold_path) == STUB:  # rehearsal: no mold, the echo desk answers every delivery
+            desk = "echo"
+            extra += ["--echo-log", str(Path(self.store.path).parent / f"stub-{run_id}.log")]
         cmd = [sys.executable, "-m", "harness.app", "--run-id", run_id, "--product-id", product_id,
                "--version", version, "--order-id", order_id, "--mold", str(mold_path), "--port", str(port),
-               "--db", str(self.store.path), "--desk", self.desk, *self.extra_args]
+               "--db", str(self.store.path), "--desk", desk, *extra]
         proc = subprocess.Popen(cmd)
         self.procs[(run_id, product_id, version)] = proc
         if not await self._healthy(port, proc):

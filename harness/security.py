@@ -1,16 +1,25 @@
 """Authenticate every call to the front door (Factory contract v1).
 
-Sim Hours sends, on every request:
-    Authorization: Bearer <registration secret>
+Sim Hours signs with Standard Webhooks (its schema guide, confirmed task 6):
+    webhook-id, webhook-timestamp (unix seconds),
+    webhook-signature: "v1,<base64 HMAC-SHA256 of '<id>.<timestamp>.<raw body>'>" (space-separated list)
+    keyed with the secret "whsec_<base64 key>" (the key is the base64-decoded part).
+
+The brief's older scheme is still accepted when there is no webhook-signature:
+    Authorization: Bearer <secret>
     X-SimHours-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">
 
 SignatureMiddleware wraps the whole MCP app. It reads the raw body, checks
-both headers and the time, and only then hands the same bytes to the app.
-Failures get HTTP 401. Secrets and signatures are never logged.
+the signature and the time, and only then hands the same bytes to the app.
+A repeated webhook-id gets the first response again, without running the
+call twice. Failures get HTTP 401. Secrets and signatures are never logged.
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -29,6 +38,53 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 OPEN_PATHS = frozenset({"/health"})  # no secret needed: tunnel and local health checks
 MAX_BODY_BYTES = 2 * 1024 * 1024  # contract payloads are small; refuse anything huge
+SEEN_TTL_S = 900  # keep responses by webhook-id longer than the 5-minute signature window
+SEEN_MAX = 5000
+
+
+# ---- Standard Webhooks ------------------------------------------------------------
+
+
+def webhook_key(secret: str) -> bytes:
+    """The HMAC key: base64-decoded after "whsec_"; a secret that isn't base64 is used as is."""
+    raw = secret.strip()
+    if raw.startswith("whsec_"):
+        raw = raw[len("whsec_"):]
+    try:
+        return base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        return secret.strip().encode()
+
+
+def sign_webhook(secret: str, body: bytes, msg_id: str, t: int | None = None) -> dict[str, str]:
+    """Headers for a signed call (for tests and our own client)."""
+    t = int(time.time()) if t is None else t
+    mac = hmac.new(webhook_key(secret), f"{msg_id}.{t}.".encode() + body, hashlib.sha256).digest()
+    return {"webhook-id": msg_id, "webhook-timestamp": str(t), "webhook-signature": "v1," + base64.b64encode(mac).decode()}
+
+
+def verify_webhook(secret: str, headers: dict[str, str], body: bytes, now: float, max_skew_s: int) -> str | None:
+    """None if genuine and fresh, else a short reason."""
+    msg_id, ts, sigs = headers.get("webhook-id"), headers.get("webhook-timestamp"), headers.get("webhook-signature", "")
+    if not msg_id or not ts:
+        return "missing webhook-id or webhook-timestamp"
+    try:
+        t = int(ts)
+    except ValueError:
+        return "malformed webhook-timestamp"
+    if abs(now - t) > max_skew_s:
+        return "stale signature"
+    expected = base64.b64encode(
+        hmac.new(webhook_key(secret), f"{msg_id}.{t}.".encode() + body, hashlib.sha256).digest()
+    ).decode()
+    for item in sigs.split():
+        version, _, value = item.partition(",")
+        if version == "v1" and hmac.compare_digest(expected.encode(), value.encode()):
+            return None
+    return "bad signature"
+
+
+# ---- the brief's scheme -------------------------------------------------------------
 
 
 def _mac(secret: str, t: int, body: bytes) -> str:
@@ -98,6 +154,7 @@ class SignatureMiddleware:
         self.secret = secret
         self.max_skew_s = max_skew_s
         self.clock = clock
+        self.seen: dict[str, tuple[float, asyncio.Future]] = {}  # webhook-id -> (time, first response)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         # Lifespan events and the open paths pass straight through.
@@ -121,18 +178,33 @@ class SignatureMiddleware:
         for name, value in scope["headers"]:
             headers.setdefault(name.decode("latin-1").lower(), value.decode("latin-1"))
 
-        reason = verify(
-            self.secret,
-            headers.get("authorization"),
-            headers.get("x-simhours-signature"),
-            bytes(body),
-            self.clock(),
-            self.max_skew_s,
-        )
+        if "webhook-signature" in headers:
+            reason = verify_webhook(self.secret, headers, bytes(body), self.clock(), self.max_skew_s)
+        else:
+            reason = verify(
+                self.secret,
+                headers.get("authorization"),
+                headers.get("x-simhours-signature"),
+                bytes(body),
+                self.clock(),
+                self.max_skew_s,
+            )
         if reason is not None:
             log.warning("rejected %s %s: %s", scope.get("method"), scope["path"], reason)
             await _reject(send, 401, reason)
             return
+
+        msg_id = headers.get("webhook-id") if "webhook-signature" in headers else None
+        if msg_id:
+            self._forget_old()
+            if msg_id in self.seen:  # a repeated delivery: the first response, the call not run again
+                log.info("duplicate webhook-id %s: replaying the first response", msg_id[:40])
+                for message in await asyncio.shield(self.seen[msg_id][1]):
+                    await send(message)
+                return
+            first: asyncio.Future = asyncio.get_running_loop().create_future()
+            self.seen[msg_id] = (self.clock(), first)
+            send = _recording(send, first)
 
         # Hand the already-read body to the app once, then fall back to the
         # real receive (which reports a client disconnect if one happens).
@@ -145,7 +217,31 @@ class SignatureMiddleware:
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
             return await receive()
 
-        await self.app(scope, replay, send)
+        try:
+            await self.app(scope, replay, send)
+        finally:
+            if msg_id and msg_id in self.seen and not self.seen[msg_id][1].done():  # the app failed before answering: allow a retry
+                self.seen.pop(msg_id, None)
+
+    def _forget_old(self) -> None:
+        cutoff = self.clock() - SEEN_TTL_S
+        for key in [k for k, (t, _) in self.seen.items() if t < cutoff]:
+            del self.seen[key]
+        while len(self.seen) > SEEN_MAX:
+            self.seen.pop(next(iter(self.seen)))
+
+
+def _recording(send: Send, first: asyncio.Future) -> Send:
+    """Pass messages through and keep them; the full response settles `first`."""
+    kept: list[Message] = []
+
+    async def recording(message: Message) -> None:
+        kept.append(message)
+        await send(message)
+        if message["type"] == "http.response.body" and not message.get("more_body", False) and not first.done():
+            first.set_result(list(kept))
+
+    return recording
 
 
 async def _reject(send: Send, status: int, reason: str) -> None:

@@ -60,6 +60,10 @@ def _text(answer: Any) -> str:
     """ask_person returns text; the SDK may wrap it as {"result": "..."}."""
     if isinstance(answer, dict) and set(answer) == {"result"}:
         answer = answer["result"]
+    if isinstance(answer, dict):  # e.g. {"answer": "...", "persona_id": ...}
+        for key in ("answer", "reply", "text", "message", "content"):
+            if isinstance(answer.get(key), str):
+                return answer[key]
     return answer if isinstance(answer, str) else json.dumps(answer)
 
 
@@ -73,6 +77,7 @@ async def run_discovery(
     """Ask the script's questions of the people the world offers; return all answers (old + new)."""
     view = await world.read("view")
     people = _persona_ids(view)
+    names = _persona_names(view)
     answers = load_conversation(log_path)
     asked = {a.question_id for a in answers}
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -83,12 +88,14 @@ async def run_discovery(
         if len(answers) >= max_questions:
             log.warning("question budget reached (%d); %s not asked", max_questions, q.id)
             break
-        if people and q.persona not in people:
+        persona = _resolve(q.persona, people, names)
+        if people and persona is None:
             log.warning("persona %r not in this run; %s not asked", q.persona, q.id)
             continue
+        persona = persona or q.persona
         text = q.text[:MAX_QUESTION_CHARS]
         try:
-            reply = _text(await world.read("ask_person", {"persona_id": q.persona, "question": text}))
+            reply = _text(await world.read("ask_person", {"persona_id": persona, "question": text}))
         except WorldError as exc:
             log.warning("ask_person %s failed: %s", q.id, exc)
             continue
@@ -111,3 +118,27 @@ def _persona_ids(view: Any) -> set[str]:
         elif isinstance(p, dict):
             ids.add(str(p.get("persona_id") or p.get("id") or p.get("name", "")))
     return ids - {""}
+
+
+def _persona_names(view: Any) -> dict[str, str]:
+    """id -> display name, lower case ("Rosa Mendes · Head of customer operations")."""
+    out: dict[str, str] = {}
+    if isinstance(view, dict):
+        for p in view.get("people") or view.get("personas") or []:
+            if isinstance(p, dict):
+                pid = str(p.get("persona_id") or p.get("id") or "")
+                if pid:
+                    out[pid] = str(p.get("display_name") or p.get("name") or "").lower()
+    return out
+
+
+def _resolve(name: str, people: set[str], names: dict[str, str]) -> str | None:
+    """The script's short name ("tomas") -> the run's persona id: exact, prefix, or in the display name."""
+    if name in people:
+        return name
+    plain = name.lower()
+    for pid in sorted(people):
+        folded = pid.lower().replace("á", "a")
+        if folded.startswith(plain) or plain in names.get(pid, "").replace("á", "a"):
+            return pid
+    return None

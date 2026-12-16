@@ -18,7 +18,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from harness.config import Settings
 from harness.front_door import DeliverResult, build_app
-from harness.security import sign
+from harness.security import sign, sign_webhook
 
 SECRET = "e2e-secret"
 WORLD = {"mcp_url": "https://world.example/mcp", "factory_token": "f", "app_token": "a", "expires_at": None}
@@ -116,7 +116,7 @@ def test_change_order_needs_product_id(harness: Harness) -> None:
 def test_order_status(harness: Harness) -> None:
     harness.call("submit_order", ORDER)
     sc = harness.call("order_status", {"order_id": "o1"}).structured_content
-    assert sc == {"state": "queued", "stage": None, "note": None, "release": None}
+    assert sc == {"state": "queued", "stage": "", "note": ""}  # no nulls; release only once released
     assert harness.call("order_status", {"order_id": "nope"}).is_error
 
 
@@ -133,6 +133,7 @@ def _delivery(request_id: str, product_id: str = "halden-trail") -> dict[str, An
 def test_deliver_unknown_product_is_rejected(harness: Harness) -> None:
     sc = harness.call("deliver", _delivery("q0", product_id="nope")).structured_content
     assert sc["status"] == "rejected"
+    assert None not in sc.values() and sc["served_by_version"] == ""
 
 
 def test_same_request_id_returns_first_result(harness: Harness) -> None:
@@ -159,3 +160,31 @@ def test_kill_switch_rejects_and_the_first_result_stands(harness: Harness) -> No
         (harness.tmp / "KILL").unlink()
     assert harness.call("deliver", _delivery("q-kill")).structured_content["status"] == "rejected"
     assert "q-kill" not in harness.routed
+
+
+# ---- webhooks (the release's webhook_url: approval.decided, refund.settled) ----------------
+
+
+def _webhook(harness: Harness, body: bytes, msg_id: str, path: str = "/webhooks/halden-trail") -> httpx2.Response:
+    headers = {**sign_webhook(SECRET, body, msg_id), "content-type": "application/json"}
+    return httpx2.post(harness.url + path, content=body, headers=headers, timeout=10)
+
+
+def test_webhook_is_routed_once_as_a_delivery(harness: Harness) -> None:
+    harness.call("submit_order", ORDER)  # the product must be known
+    body = b'{"type": "approval.decided", "data": {"approval_id": "A1", "status": "approved"}}'
+    first = _webhook(harness, body, "msg_wh_1")
+    again = _webhook(harness, body, "msg_wh_1")  # Sim Hours re-sends with the same webhook-id
+    assert first.status_code == again.status_code == 200
+    assert first.json() == {"received": True, "kind": "approval.decided"} == again.json()
+    for _ in range(40):
+        if "wh:msg_wh_1" in harness.routed:
+            break
+        time.sleep(0.05)
+    time.sleep(0.6)
+    assert harness.routed.count("wh:msg_wh_1") == 1
+
+
+def test_unsigned_webhook_is_refused(harness: Harness) -> None:
+    r = httpx2.post(harness.url + "/webhooks/halden-trail", content=b"{}", timeout=10)
+    assert r.status_code == 401

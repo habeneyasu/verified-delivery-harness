@@ -138,9 +138,10 @@ class WorldClient:
             except Exception as exc:  # transport error: connection refused, HTTP 503, timeout
                 last = f"{type(exc).__name__}: {exc}"
             else:
-                if not result.is_error:
-                    return _parse(result)
-                last = str(_parse(result))
+                parsed = _parse(result)
+                if not result.is_error and not (isinstance(parsed, dict) and parsed.get("ok") is False):
+                    return parsed.get("data", parsed) if isinstance(parsed, dict) and "ok" in parsed else parsed
+                last = str(parsed.get("error", parsed) if isinstance(parsed, dict) else parsed)
                 if not RETRYABLE.search(last):
                     raise WorldError(f"{tool}: {last}")
             if attempt < attempts:
