@@ -11,6 +11,10 @@ def _money(amount: Decimal) -> str:
     return f"${amount:,.2f}"
 
 
+def _sig(signature: str) -> str:
+    return (signature or "").strip().rstrip(".,;:").strip() or "Halden Trail Support"
+
+
 def reply_for(d: Decision, signature: str) -> str:
     clauses = ", ".join(d.clauses)
     refund = sum((a.amount for a in d.actions if a.kind in ("refund", "refund_shipping") and a.amount), Decimal(0))
@@ -42,11 +46,11 @@ def reply_for(d: Decision, signature: str) -> str:
         if any(a.kind == "replacement" for a in d.actions):
             parts.append("a replacement")
         body = "We have issued " + " and ".join(parts or ["your return"]) + "." + label_line
-    return f"Hello,\n\n{body}\n\nPolicy: {clauses}.\n\n{signature}"
+    return f"Hello,\n\n{body}\n\nPolicy: {clauses}.\n\n{_sig(signature)}"
 
 
 def rejected_reply(signature: str) -> str:
     return (
         "Hello,\n\nA member of our team will review your refund personally and get back to you.\n\n"
-        f"Policy: R10.\n\n{signature}"
+        f"Policy: R10.\n\n{_sig(signature)}"
     )

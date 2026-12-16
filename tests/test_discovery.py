@@ -184,3 +184,10 @@ def test_off_topic_answer_is_skipped_and_the_rule_is_read_where_it_was_given() -
     values, sources = m["policies"][0]["values"], m["policies"][0]["sources"]
     assert values["late_window_last_day"] == 60 and sources["late_window_last_day"]["q"] == 2
     assert values["defective_gift_remedy"] == "store_credit"  # not read from the R2 text
+
+
+def test_signature_drops_the_full_stop_inside_the_quotes() -> None:
+    from harness.mold import quoted
+
+    assert quoted('Replies should be signed “Halden Trail Support.”') == "Halden Trail Support"
+    assert quoted('sign "Halden Trail Support".') == "Halden Trail Support"

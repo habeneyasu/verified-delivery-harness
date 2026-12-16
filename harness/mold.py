@@ -90,7 +90,8 @@ def channel(text: str) -> str | None:
 
 
 def quoted(text: str) -> str | None:
-    return _one([m.strip() for m in re.findall(r"[\"“]([^\"”]{2,60})[\"”]", text)])
+    # 'signed "Halden Trail Support."': American style puts the sentence's full stop inside the quotes
+    return _one([m.strip().rstrip(".,;:").strip() for m in re.findall(r"[\"“]([^\"”]{2,60})[\"”]", text)])
 
 
 def choice(options: dict[Any, Sequence[str]]) -> Extractor:
