@@ -13,7 +13,7 @@ import pytest
 from harness.config import load_settings
 from harness.db import Store
 from harness.discovery import (
-    MAX_QUESTIONS, Answer, discover_unknown, load_conversation, parse_questions, suggested_questions,
+    MAX_QUESTIONS, Answer, discover_unknown, load_conversation, parse_questions, suggested_questions, topic_questions,
 )
 from harness.mold import (
     ChangeNotUnderstood, MoldNotWritten, build_mold_by_model, change_by_model, check_mold,
@@ -777,3 +777,27 @@ def test_topics_round_asks_about_what_people_named(tmp_path: Path) -> None:
 def test_gemini_lite_is_a_fallback_with_the_same_key() -> None:
     r = reader_from(None, {"GEMINI_API_KEY": "g"})
     assert isinstance(r, ChainReader) and [x.model for x in r.readers] == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+
+def test_openai_key_can_go_to_openrouter_and_come_first() -> None:
+    env = {"GEMINI_API_KEY": "g", "OPENAI_API_KEY": "o", "OPENAI_BASE_URL": "https://openrouter.ai/api/v1",
+           "PREFER_KEY": "OPENAI_API_KEY"}
+    r = reader_from(None, env)
+    assert [(x.base_url, x.model) for x in r.readers][0] == ("https://openrouter.ai/api/v1", "openai/gpt-4.1-mini")
+    assert [x.model for x in r.readers][1:] == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    assert examiner_from(None, env).readers[0].model == "gemini-2.5-flash"  # the examiner uses another provider
+
+
+def test_round_4_asks_in_the_people_s_own_topic_words() -> None:
+    def a(n: int, persona: str, text: str) -> Answer:
+        return Answer(n, f"g1-{n:02d}", persona, f"q{n}", text)
+
+    answers = [a(1, "omar", "Ask me about refunds, credits or invoices."),
+               a(2, "nadia", "I look after our office customers. What would you like to know?"),
+               a(3, "omar", "We want it sorted. Ask me about anything specific."),
+               a(4, "omar", "Ask me about refunds, credits or invoices.")]
+    qs = topic_questions(answers, {"omar", "nadia"}, 10)
+    assert [(x.id, x.persona, x.text) for x in qs] == [
+        ("g4-01", "omar", "Tell me about refunds."), ("g4-02", "omar", "Tell me about credits."),
+        ("g4-03", "omar", "Tell me about invoices."), ("g4-04", "nadia", "Tell me about our office customers.")]
+    assert len(topic_questions(answers, {"omar", "nadia"}, 2)) == 2
