@@ -1,18 +1,18 @@
 {
   "product_id": "larkspur-pantry",
   "version": "1",
-  "commit_sha": "e8e0834fb7248eed3f1c50384f6a12c10f762e54",
+  "commit_sha": "c13383e1ddf89014eb834adb51806a27fcd83d1d",
   "mold": "products/larkspur-pantry/mold.v1.yaml",
   "command": "pytest -q tests",
   "passed": true,
   "exit_code": 0,
-  "summary": "183 passed, 20 skipped in 37.40s",
+  "summary": "185 passed, 20 skipped in 37.31s",
   "counts": {
-    "passed": 183,
+    "passed": 185,
     "skipped": 20
   },
   "failures": [],
-  "duration_s": 38.05,
-  "at": "2026-12-19T15:07:27+00:00",
+  "duration_s": 37.91,
+  "at": "2026-12-19T16:14:17+00:00",
   "live_calls": 0
 }
