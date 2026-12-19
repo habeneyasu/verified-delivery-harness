@@ -1,0 +1,21 @@
+{
+  "product_id": "larkspur-pantry",
+  "version": "2",
+  "commit_sha": "c13383e1ddf89014eb834adb51806a27fcd83d1d",
+  "mold": "products/larkspur-pantry/mold.v2.yaml",
+  "command": "pytest -q tests",
+  "passed": false,
+  "exit_code": 1,
+  "summary": "1 failed, 184 passed, 20 skipped in 35.36s",
+  "counts": {
+    "failed": 1,
+    "passed": 184,
+    "skipped": 20
+  },
+  "failures": [
+    "FAILED tests/test_generic.py::test_a_refused_approval_request_is_corrected_once_then_held"
+  ],
+  "duration_s": 36.06,
+  "at": "2026-12-19T16:37:53+00:00",
+  "live_calls": 0
+}
