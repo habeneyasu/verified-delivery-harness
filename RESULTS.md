@@ -3,14 +3,14 @@
 Every figure in the tables below is computed from the record files by `uv run python -m harness.results .`
 ([harness/results.py](harness/results.py)); nothing in them is typed in by hand. "Not recorded" means no
 record holds that figure. Runs: Halden Trail run `01a27e95` (interim, marked final in Sim Hours); Larkspur
-Pantry runs `01a28eab` (run 1) and `01a28f0f` (run 2). Run 1's molds, checks and gate results are the files
-at their usual paths; run 2's sit beside them as `*.run2.*`.
+Pantry runs `01a28eab` (run 1), `01a28f0f` (run 2) and `01a28f51` (run 3). Run 1's molds, checks and gate
+results are the files at their usual paths; runs 2 and 3 sit beside them as `*.run2.*` and `*.run3.*`.
 
 ## Cost
 
 - **Halden:** not recorded. The calls went to Gemini's free tier, which returns token counts and no price.
 - **Larkspur:** recorded per call from the provider (OpenRouter's `usage.cost`, `cost_source: provider` in
-  each delivery's trace). Desk cost: run 1 **$0.6312** for 386 deliveries, run 2 **$0.5566** for 354.
+  each delivery's trace). Desk cost: run 1 **$0.6312** for 386 deliveries, run 2 **$0.5566** for 354, run 3 **$0.5333** for 374.
   Discovery, mold and examiner calls are counted in the ledger's `model_calls` (tokens; Gemini calls carry no price).
 
 ## Routing changes
@@ -25,7 +25,7 @@ One change, made between Larkspur run 1's discovery attempts (ledger `ledger/lar
 - **Why:** Gemini's free tier answered with 429 rate limits during discovery, and the OpenAI key was invalid.
   A shift sends hundreds of desk decisions in about 40 minutes.
 - **What the records show it gained:** every desk decision in both Larkspur runs went to the paid model
-  (863 calls in run 1, 644 in run 2, all `openai/gpt-4.1-mini` in `deliveries/`), each with a recorded cost;
+  (863 calls in run 1, 644 in run 2, 665 in run 3, all `openai/gpt-4.1-mini` in `deliveries/`), each with a recorded cost;
   the examiner is now a different provider from the desk (`examiner_model` vs `desk_model` in `checks/`).
   What it did **not** fix: run 2's 143 deferrals are subscription tickets that ran out of read rounds, not
   model failures.
@@ -110,12 +110,27 @@ One change, made between Larkspur run 1's discovery attempts (ledger `ledger/lar
 | 01a28f0f | larkspur-change-1 | build | 16:37:17 | first | 1 | 907 / 130 | $0.0006 |
 | 01a28f0f | larkspur-change-1 | gate | 16:37:53 | 36 |  |  |  |
 | 01a28f0f | larkspur-change-1 | failed | 16:37:53 | 0 |  |  |  |
+| 01a28f51 | larkspur-order-1 | discovery | 17:24:32 | first | 4 | 9103 / 3066 | $0.0085 |
+| 01a28f51 | larkspur-order-1 | build | 17:24:32 | 0 |  |  |  |
+| 01a28f51 | larkspur-order-1 | gate | 17:25:11 | 39 |  |  |  |
+| 01a28f51 | larkspur-order-1 | checks | 17:25:39 | 28 | 1 | 1437 / 1664 | not recorded |
+| 01a28f51 | larkspur-order-1 | practice | 17:25:46 | 7 |  |  |  |
+| 01a28f51 | larkspur-order-1 | hold | 17:25:46 | 0 |  |  |  |
+| 01a28f51 | larkspur-order-1 | hold_released | 17:36:22 | 636 |  |  |  |
+| 01a28f51 | larkspur-order-1 | deploy | 17:36:23 | 1 |  |  |  |
+| 01a28f51 | larkspur-order-1 | release | 17:36:29 | 6 |  |  |  |
+| 01a28f51 | larkspur-change-1 | build | 18:09:09 | first | 1 | 627 / 136 | $0.0005 |
+| 01a28f51 | larkspur-change-1 | gate | 18:09:48 | 39 |  |  |  |
+| 01a28f51 | larkspur-change-1 | checks | 18:10:41 | 53 |  |  |  |
+| 01a28f51 | larkspur-change-1 | deploy | 18:10:41 | 0 |  |  |  |
+| 01a28f51 | larkspur-change-1 | release | 18:14:32 | 231 |  |  |  |
 
 ### larkspur-pantry: accepted changes
 
 | Run | Change order | First stage (UTC) | Released (UTC) | Seconds, first stage to release | Gate seconds |
 |---|---|---|---|---|---|
 | 01a28eab | larkspur-change-1 | 15:27:21 | 15:28:02 | 41 | 37.65 |
+| 01a28f51 | larkspur-change-1 | 18:09:09 | 18:14:32 | 323 | 38.16 |
 
 ### larkspur-pantry: examiner checks (checks/larkspur-pantry/)
 
@@ -123,7 +138,9 @@ One change, made between Larkspur run 1's discovery attempts (ledger `ledger/lar
 |---|---|---|---|---|---|
 | v1.json (v1) | 4 of 4 | 1 of 4 | 6 of 6 | none | gemini-2.5-flash |
 | v1.run2.json (v1) | 4 of 4 | 1 of 4 | 6 of 8 | none | gemini-2.5-flash |
+| v1.run3.json (v1) | 10 of 10 | 4 of 4 | 3 of 5 | none | gemini-2.5-flash |
 | v2.json (v2) | 4 of 4 | 1 of 4 | 0 of 0 | none | none |
+| v2.run3.json (v2) | 10 of 10 | 4 of 4 | 0 of 0 | none | none |
 
 ### run 01a27e95-1604-77bc-9a3c-fe8ff7f649af: deliveries (deliveries/01a27e95-1604-77bc-9a3c-fe8ff7f649af.jsonl)
 
@@ -163,4 +180,17 @@ One change, made between Larkspur run 1's discovery attempts (ledger `ledger/lar
 | Tokens in / out | 1311168 / 37390 |
 | Tokens per delivery (in + out) | 3809 |
 | Model cost | $0.5566 |
+
+### run 01a28f51-f785-73d2-907d-b5c5c6bfb0e8: deliveries (deliveries/01a28f51-f785-73d2-907d-b5c5c6bfb0e8.jsonl)
+
+| Figure | Value |
+|---|---|
+| Deliveries served | 374 |
+| By status | deferred 104, handled 270 |
+| By version | v1 240, v2 134 |
+| App work time, seconds (mean / median / p95 / max) | 61.9 / 55.2 / 143.3 / 229.0 |
+| Model calls | 665 |
+| Tokens in / out | 1186037 / 47377 |
+| Tokens per delivery (in + out) | 3298 |
+| Model cost | $0.5333 |
 

@@ -22,6 +22,7 @@ Each claim names the file that backs it. Attachments (files this repository cann
 | C13 | Run 1's mold v1 came from 38 questions in four rounds; the fourth, written by code in each person's own words, found the office-customer approval rule (R8, Tomás, q 38) that model-written questions had missed | [conversations/larkspur-pantry/](conversations/larkspur-pantry/), [products/larkspur-pantry/mold.v1.yaml](products/larkspur-pantry/mold.v1.yaml), `topic_questions` in [harness/discovery.py](harness/discovery.py) |
 | C14 | Run 1's desk cost $0.6312 in model calls for 386 deliveries, as reported by the provider per call | [deliveries/01a28eab-6ad0-75da-aa4d-5220d078776f.jsonl](deliveries/) (`trace.model[].cost_usd`), [RESULTS.md](RESULTS.md) |
 | C15 | One routing change: the desk, discovery and mold moved from free-tier Gemini to a paid OpenRouter model after rate limits; the examiner stayed on Gemini, another provider | [ledger/larkspur-pantry.jsonl](ledger/larkspur-pantry.jsonl) (`model_calls`), [checks/larkspur-pantry/v1.json](checks/larkspur-pantry/v1.json), [RESULTS.md](RESULTS.md) |
+| C16 | Larkspur run `01a28f51` (run 3) asked 55 questions and its mold found the €300 approval limit, the duplicate merge rule and the office approval rule; its change went live after the gate (186 tests) and 10 of 10 guard checks with 4 of 4 planted bugs caught | [products/larkspur-pantry/mold.v1.run3.yaml](products/larkspur-pantry/mold.v1.run3.yaml), [gate/larkspur-pantry/v2.run3.json](gate/larkspur-pantry/v2.run3.json), [checks/larkspur-pantry/v2.run3.json](checks/larkspur-pantry/v2.run3.json), [RESULTS.md](RESULTS.md) |
 
 ## Known gaps
 
@@ -44,6 +45,13 @@ Each claim names the file that backs it. Attachments (files this repository cann
   ([gate/larkspur-pantry/v2.run2.json](gate/larkspur-pantry/v2.run2.json)). Run 2 served all 354 deliveries
   on v1, 143 of them left deferred.
 - **Run 2's mold has no duplicate-ticket rule**: nobody was asked in the words that unlock it.
+- **Run 3 left 64 tickets undecided.** Sim Hours answered with errors for several minutes; those tickets were
+  answered `deferred` ("a service is unavailable") and the retry loop re-sends unsent steps only, so a ticket
+  whose reads failed before any decision was never decided. `report_change_live` needed 6 attempts, so run 3's
+  change took 323 s from build start to release.
+- **Run 3's v2 states the new €20 approval rule in its rule text (R6) but keeps `approval_limit: 300`**: the code
+  guard enforces €300, the €20 rests on the model.
+- **Run 3 fixed skips, swaps and office approvals** (outbox results), but 7 pauses were still refused.
 - The Sim Hours scores and debriefs of the Larkspur runs are not in this repository.
 
 **How it is built**
