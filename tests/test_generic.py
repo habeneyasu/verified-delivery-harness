@@ -802,3 +802,23 @@ def test_round_4_asks_in_the_people_s_own_topic_words() -> None:
         ("g4-01", "omar", "Tell me about refunds."), ("g4-02", "omar", "Tell me about credits."),
         ("g4-03", "omar", "Tell me about invoices."), ("g4-04", "nadia", "Tell me about our office customers.")]
     assert len(topic_questions(answers, {"omar", "nadia"}, 2)) == 2
+
+
+class PickyChannel(DeskWorld):
+    async def write(self, tool: str, args: dict[str, Any], key: str) -> Any:
+        if tool == "chat_request_approval" and args.get("channel") != "office-orders":
+            raise WorldError(f"{tool}: channel_unknown")
+        return await super().write(tool, args, key)
+
+
+def test_a_refused_approval_request_is_corrected_once_then_held(tmp_path: Path) -> None:
+    ask = lambda ch: {"tool": "chat_request_approval", "args": {"channel": ch, "text": "OK?"}, "amount": 400}  # noqa: E731
+    world = PickyChannel()
+    model = Script(decision([credit(400)], ask("#office-orders")), decision([credit(400)], ask("office-orders")))
+    r = asyncio.run(desk(tmp_path, world, model).handle("ticket.created", {"ticket_id": "C-9"}, "2026-12-18T10:00:00Z"))
+    assert r["status"] == "deferred" and [w[0] for w in world.writes] == ["chat_request_approval"]
+    assert "channel_unknown" in model.prompts[1]  # the model saw the refusal
+    world2 = PickyChannel()
+    model2 = Script(decision([credit(400)], ask("#x")), decision([credit(400)]))  # drops the approval: held
+    r2 = asyncio.run(desk(tmp_path / "b", world2, model2).handle("ticket.created", {"ticket_id": "C-9"}, None))
+    assert r2["status"] == "handled" and "held" in r2["summary"] and world2.writes == []
