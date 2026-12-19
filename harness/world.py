@@ -139,10 +139,19 @@ class WorldClient:
         return await self._call(tool, {**args, "idempotency_key": key})
 
     async def list_tools(self) -> list[dict[str, Any]]:
-        """The world's tools with their input schemas (what this token may see)."""
-        async with Client(self._connect()) as client:
-            listed = await client.list_tools()
-        return [{"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in listed.tools]
+        """The world's tools with their input schemas (what this token may see); retried like a read."""
+        for attempt, wait in enumerate((*self._backoff_s, None), 1):
+            try:
+                async with Client(self._connect()) as client:
+                    listed = await client.list_tools()
+                return [{"name": t.name, "description": t.description, "input_schema": t.input_schema}
+                        for t in listed.tools]
+            except Exception as exc:  # transport error (503, timeout): wait and try again
+                if wait is None:
+                    raise
+                log.warning("list_tools attempt %d failed (%s); retrying", attempt, str(exc)[:120])
+                await asyncio.sleep(wait)
+        return []
 
     def _guard(self, tool: str) -> None:
         if self.role == "app" and tool in FACTORY_ONLY:
