@@ -1,4 +1,4 @@
-"""The reading step: the only model call in the desk (SPEC §9).
+"""The model calls: the reading step of the Halden desk (SPEC §9), and ask_json() for the generic client.
 
 The model reads a customer's message into a fixed form. It never sees the
 order, never outputs an amount, never chooses an action. Its answer is
@@ -105,6 +105,19 @@ class ModelReader:
                 log.warning("reading attempt %d failed: %s", attempt, str(exc)[:200])
         return None
 
+    async def ask_json(self, prompt: str) -> dict[str, Any] | None:
+        """Any prompt that asks for one JSON object (discovery, mold, desk). `_model` = model and tokens."""
+        for attempt in (1, 2):
+            try:
+                raw, usage = await self._chat(prompt)
+                found = _json_in(raw)
+                if isinstance(found, dict):
+                    return {**found, "_model": {"model": self.model, **usage}}
+                raise ValueError("the answer is not a JSON object")
+            except (ValueError, httpx2.HTTPError, KeyError) as exc:
+                log.warning("ask_json attempt %d failed: %s", attempt, str(exc)[:200])
+        return None
+
     async def _chat(self, prompt: str) -> tuple[str, dict[str, Any]]:
         async with httpx2.AsyncClient(timeout=self.timeout_s) as http:
             for wait in (*self.busy_waits_s, None):
@@ -140,6 +153,14 @@ class ChainReader:
             if found is not None:
                 return found
             log.warning("reader %s gave nothing; trying the next one", reader.model)
+        return None
+
+    async def ask_json(self, prompt: str) -> dict[str, Any] | None:
+        for reader in self.readers:
+            found = await reader.ask_json(prompt)
+            if found is not None:
+                return found
+            log.warning("model %s gave nothing; trying the next one", reader.model)
         return None
 
 
