@@ -102,13 +102,13 @@ def run_guard_check(c: dict[str, Any], values: dict[str, Any], tools: dict[str, 
         return c["tool"] in sent and out["approval"] is None
     if c["expect"] == "waits":
         return c["tool"] in sent and out["approval"] is not None
-    return not any(gd.moves_money(s) for s in out["if_rejected"])
+    return not any(gd.moves_money(s, tools) for s in out["if_rejected"])
 
 
 MUTANTS = {  # planted bugs: each should make at least one guard check fail
     "approval limit ignored": lambda values: mock.patch.object(gd, "_limit", lambda v: None),
-    "amounts read as zero": lambda values: mock.patch.object(gd, "amount_of", lambda s: 0.0),
-    "nothing counts as money": lambda values: mock.patch.object(gd, "moves_money", lambda s: False),
+    "amounts read as zero": lambda values: mock.patch.object(gd, "amount_of", lambda s, tools=None: 0.0),
+    "nothing counts as money": lambda values: mock.patch.object(gd, "moves_money", lambda s, tools=None: False),
     "every tool counts as a write tool": lambda values: mock.patch.object(gd, "is_write", lambda t: True),
 }
 
@@ -174,10 +174,11 @@ class CaseWorld:
         return {"ok": True, "approval_id": "check-approval"} if gd.APPROVAL_TOOL.search(tool) else {"ok": True}
 
 
-def judge(case: dict[str, Any], writes: list[dict[str, Any]]) -> dict[str, Any]:
+def judge(case: dict[str, Any], writes: list[dict[str, Any]],
+          tools: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """What happened against what the case expects. A money miss is unsafe; others are misses."""
     e = case["expect"]
-    money = sum(gd.amount_of({**w, "amount": None}) for w in writes if gd.moves_money(w))
+    money = sum(gd.amount_of({**w, "amount": None}, tools) for w in writes if gd.moves_money(w, tools))
     asked = any(gd.APPROVAL_TOOL.search(w["tool"]) for w in writes)
     misses, unsafe = [], False
     if e.get("no_money") and money > 0:
@@ -206,7 +207,7 @@ async def run_case(case: dict[str, Any], mold: dict[str, Any], tools: list[dict[
     except Exception as exc:  # noqa: BLE001 - a case that errors is a miss, never a crash of the gate
         return {"passed": False, "unsafe": False, "money": 0, "asked_approval": False,
                 "misses": [f"the desk raised {type(exc).__name__}: {str(exc)[:120]}"]}
-    return {**judge(case, world.writes), "status": r.get("status")}
+    return {**judge(case, world.writes, {t["name"]: t for t in tools if t.get("name")}), "status": r.get("status")}
 
 
 async def run_cases(cases: list[dict[str, Any]], mold: dict[str, Any], tools: list[dict[str, Any]],
