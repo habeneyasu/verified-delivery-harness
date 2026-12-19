@@ -25,8 +25,10 @@ never asks a logged question again after a restart.
 - **Known client:** a fixed script (Halden Trail's 50 questions); values are read from the answers by
   strict patterns ([harness/mold.py](harness/mold.py) `build_mold`).
 - **Unknown client:** the questions the world suggests, then questions the model writes per person from
-  the request, the people's roles and the tools, then follow-ups from the answers
-  (`discover_unknown`). The model writes the mold's values and rules with the answer numbers they come
+  the request, the people's roles and the tools, then follow-ups from the answers, then questions on the
+  topics people named in their stock replies; last, a round written by code asks "Tell me about X." for
+  each topic a person named, in their own words, because Sim Hours' people deflect reworded questions
+  (`discover_unknown`, `topic_questions`). The model writes the mold's values and rules with the answer numbers they come
   from (`build_mold_by_model`); **code then checks each one**: a cited answer must exist and a number must
   appear in it, or the item becomes a marked default with its reason (`check_mold`).
 
@@ -40,9 +42,11 @@ stage to `ledger/<product>.jsonl`: discovery, build, gate, checks, practice, hol
 There is no agent stage loop: the product code is written ahead of time with Claude Code under a
 person's direction, and "build" means selecting that code at the release commit with the new mold.
 Model routing is a fixed order with fallback, the same for every stage that calls a model: the order's
-`model_gateway`, the sandbox's model service, then Gemini, OpenRouter, OpenAI
-([harness/reading.py](harness/reading.py)). The examiner starts from the second available model, so it
-is a different model from the desk's whenever two are configured. Each call records model and tokens;
+`model_gateway`, the sandbox's model service, then Gemini (flash, then flash-lite), OpenRouter, OpenAI
+([harness/reading.py](harness/reading.py)). `PREFER_KEY` puts one key's model first and `READER_MODEL`
+names it: for Larkspur, after Gemini's free tier hit rate limits, the paid OpenRouter `openai/gpt-4.1-mini`
+went first (RESULTS.md, Routing changes). The examiner starts from the first model of another provider,
+so it is a different model from the desk's whenever two are configured. Each call records model and tokens;
 cost is recorded only from the provider or an operator price table.
 
 ## The app for an unknown client

@@ -111,12 +111,12 @@ def checks(records: Path, product: str) -> str:
     if not files:
         return f"### {product}: no examiner checks recorded (the Halden desk is gated by the test suite only)"
     out = [f"### {product}: examiner checks (checks/{product}/)", "",
-           "| Version | Guard checks passed | Planted bugs caught | Cases passed | Unsafe cases | Examiner model |",
+           "| File (version) | Guard checks passed | Planted bugs caught | Cases passed | Unsafe cases | Examiner model |",
            "|---|---|---|---|---|---|"]
     for f in files:
         d = json.loads(f.read_text())
         s = d["summary"]
-        out.append(f"| {d['version']} | {sum(c['passed'] for c in d['guards']['checks'])} of {s['guard_checks']} | "
+        out.append(f"| {f.name} (v{d['version']}) | {sum(c['passed'] for c in d['guards']['checks'])} of {s['guard_checks']} | "
                    f"{s['mutants_caught']} of {s['mutants']} | {s['cases_passed']} of {s['cases']} | "
                    f"{', '.join(s['unsafe']) or 'none'} | {d.get('examiner_model') or 'none'} |")
     return "\n".join(out)

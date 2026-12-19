@@ -13,12 +13,38 @@ Each claim names the file that backs it. Attachments (files this repository cann
 | C4 | Halden run `01a27e95` scored 98 (High) in Sim Hours | **attachment:** the Sim Hours debrief of run `01a27e95` |
 | C5 | Each mold follows from its logged conversation; values and rules cite the answer they come from, or are marked defaults with a reason | [conversations/](conversations/), [products/](products/), `check_mold` in [harness/mold.py](harness/mold.py), [tests/test_generic.py](tests/test_generic.py) |
 | C6 | A change never repeats a side effect: every world change carries an idempotency key and goes through an outbox; the same `request_id` returns its first answer | `Outbox` in [harness/world.py](harness/world.py), [harness/versions.py](harness/versions.py), [tests/test_desk.py](tests/test_desk.py), [tests/test_generic.py](tests/test_generic.py) |
-| C7 | For a generic product, money above the approval limit is never sent without an approval, and a rejection never moves money | `guard` in [harness/generic_desk.py](harness/generic_desk.py), guard checks and planted bugs in [harness/examiner.py](harness/examiner.py), [checks/](checks/) |
+| C7 | For a generic product, money above a known approval limit is never sent without an approval, and a rejection never moves money (with no known limit, see LK-5 under gaps) | `guard` in [harness/generic_desk.py](harness/generic_desk.py), guard checks and planted bugs in [harness/examiner.py](harness/examiner.py), [checks/](checks/) |
 | C8 | No release goes live unless the gate passes (and, for a generic product, the examiner's guard checks and money cases) | `_gate` and `_examine` in [harness/worker.py](harness/worker.py), [gate/](gate/), [checks/](checks/) |
 | C9 | A change goes live beside the old version and no delivery is dropped during the switch | [harness/versions.py](harness/versions.py), [tests/test_versions.py](tests/test_versions.py) |
-| C10 | Every figure in RESULTS.md is computed from the records | [harness/results.py](harness/results.py) |
+| C10 | Every figure in RESULTS.md's tables is computed from the records | [harness/results.py](harness/results.py) |
+| C11 | Larkspur run `01a28eab` (run 1, our best) released v1 and v2 and served 386 deliveries, each recorded with the version that served it (v1 177, v2 209) | [RELEASES.md](RELEASES.md), [deliveries/01a28eab-6ad0-75da-aa4d-5220d078776f.jsonl](deliveries/), [RESULTS.md](RESULTS.md) |
+| C12 | Larkspur's change went live 41 s after its build started, through a gate of 183 tests and the examiner's guard checks | [ledger/larkspur-pantry.jsonl](ledger/larkspur-pantry.jsonl), [gate/larkspur-pantry/v2.json](gate/larkspur-pantry/v2.json), [checks/larkspur-pantry/v2.json](checks/larkspur-pantry/v2.json) |
+| C13 | Run 1's mold v1 came from 38 questions in four rounds; the fourth, written by code in each person's own words, found the office-customer approval rule (R8, Tomás, q 38) that model-written questions had missed | [conversations/larkspur-pantry/](conversations/larkspur-pantry/), [products/larkspur-pantry/mold.v1.yaml](products/larkspur-pantry/mold.v1.yaml), `topic_questions` in [harness/discovery.py](harness/discovery.py) |
+| C14 | Run 1's desk cost $0.6312 in model calls for 386 deliveries, as reported by the provider per call | [deliveries/01a28eab-6ad0-75da-aa4d-5220d078776f.jsonl](deliveries/) (`trace.model[].cost_usd`), [RESULTS.md](RESULTS.md) |
+| C15 | One routing change: the desk, discovery and mold moved from free-tier Gemini to a paid OpenRouter model after rate limits; the examiner stayed on Gemini, another provider | [ledger/larkspur-pantry.jsonl](ledger/larkspur-pantry.jsonl) (`model_calls`), [checks/larkspur-pantry/v1.json](checks/larkspur-pantry/v1.json), [RESULTS.md](RESULTS.md) |
 
 ## Known gaps
+
+**Larkspur (Friday) misses, from the records**
+- **Run 1 refunded €300.01 to an office customer without approval (LK-5, v1).** The desk asked Tomás in
+  `#office-orders`; the tool refused the channel (`channel_unknown`) and the delivery failed. Sim Hours sent it
+  again, the model decided afresh without the approval, and no code guard stopped it, because no approval
+  limit was known. Fixed after the run (`b15738f`: a ticket that asked for an approval never moves money
+  without one; test in [tests/test_generic.py](tests/test_generic.py)); run 2 held LK-5 with nothing moved.
+- **A €300 approval limit was never discovered** in either run. The change order revealed it ("no approval
+  was needed below €300 before"). Discovery asked Aoife about limits; she answered with the refund rule only.
+- **Every subscription write failed in both runs** (skip, pause, swap: `subscription_unknown` or
+  `invalid_args`): the desk guessed the id from the order or customer. Run 1's v2 summaries name the tools,
+  but the outbox results show the refusals. A fix (`ae5fa49`, read the subscription by its order's number)
+  is not yet tested in a run, and it is a hint learned from this world's records.
+- **Office approvals were refused in both runs** (`channel_unknown`); a bare-name retry (`c853baf`) is untested.
+- **Run 1's v1 sent no customer replies and set no ticket status**; v2 did both.
+- **Run 2's change never went live.** Its gate failed: the gate runs the image's tests against the mounted
+  `harness/` code, and a fix made during the run changed behaviour one old test checked
+  ([gate/larkspur-pantry/v2.run2.json](gate/larkspur-pantry/v2.run2.json)). Run 2 served all 354 deliveries
+  on v1, 143 of them left deferred.
+- **Run 2's mold has no duplicate-ticket rule**: nobody was asked in the words that unlock it.
+- The Sim Hours scores and debriefs of the Larkspur runs are not in this repository.
 
 **How it is built**
 - **No agents build the products.** There is no stage loop with routing: all code, both desks included,
@@ -29,8 +55,9 @@ Each claim names the file that backs it. Attachments (files this repository cann
   in this repository. Only with `SIMHOURS_GIT_REMOTE` set (the sandbox) does each release get its own
   commit in a product repository, pushed to that remote.
 - **A release's recorded commit can lag the code it ran.** `COMMIT_SHA` is set when the container is
-  created, and `harness/` is mounted so edits load without a rebuild. Runs 2 and 3 of Halden record
-  `e48a2b6`; code edited after the container was created would not show in that record.
+  created, and `harness/` is mounted so a version started later loads edits without a rebuild. Runs 2 and 3
+  of Halden record `e48a2b6`. Larkspur run 1's v2 records `e8e0834` but ran the code of `12a0489` (the
+  working tree was clean at that commit); run 2's change gate records `c13383e` but tested the code of `ae5fa49`.
 - **The ledger holds only run 3** of Halden; the stage lines of runs 1 and 2 were not kept.
 
 **Checks**
@@ -52,8 +79,9 @@ Each claim names the file that backs it. Attachments (files this repository cann
 - A request is identified by its ticket or record id, else by a hash of its content.
 
 **Cost and budget**
-- Model cost is not recorded for Halden (free tier, no price returned). Cost is recorded only from the
-  provider or `MODEL_PRICES`. The budget counts known costs only, per process.
+- Model cost is not recorded for Halden (free tier, no price returned), nor for Gemini calls in Larkspur's
+  discovery and examiner. Cost is recorded only from the provider or `MODEL_PRICES`. The budget counts known
+  costs only, per process.
 
 **The sandbox (untested against the real one)**
 - Only the OpenAI-compatible model address is used (not `SIMHOURS_MODEL_ANTHROPIC_BASE_URL`); the model

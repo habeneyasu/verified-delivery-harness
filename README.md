@@ -44,7 +44,7 @@ What `describe` reports ([harness/front_door.py](harness/front_door.py)):
 | Coding harness | Claude Code, directed by a person | All code in this repository, including both desks |
 | Model | The order's `model_gateway`, when offered | Everything below, first choice |
 | Model | `SIMHOURS_MODEL_*` (sandbox) | As above, in the sandbox |
-| Model | gemini-2.5-flash, google/gemini-2.5-flash (OpenRouter), gpt-4.1-mini | Fallbacks, in this order, from our own keys |
+| Model | gemini-2.5-flash, gemini-2.5-flash-lite, google/gemini-2.5-flash (OpenRouter), gpt-4.1-mini | Fallbacks, in this order, from our own keys; `PREFER_KEY` moves one first (Larkspur: OpenRouter `openai/gpt-4.1-mini`) |
 
 The models do four jobs: write discovery questions, write the mold from the answers, decide each
 delivery of a generic product, and (starting from the second available model) write the examiner's cases.
