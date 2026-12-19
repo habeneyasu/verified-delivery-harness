@@ -222,6 +222,7 @@ BUDGET = Budget()
 
 PROVIDERS = {  # env key -> (base URL, default model)
     "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    "GEMINI_API_KEY#lite": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash-lite"),
     "OPENROUTER_API_KEY": ("https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
     "OPENAI_API_KEY": ("https://api.openai.com/v1", "gpt-4.1-mini"),
 }
@@ -245,8 +246,9 @@ def reader_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = Non
         readers.append(ModelReader(env["SIMHOURS_MODEL_OPENAI_BASE_URL"], env["SIMHOURS_MODEL_API_KEY"],
                                    env.get("SIMHOURS_MODEL") or "gpt-4.1-mini"))
     for key_name, (base, model) in PROVIDERS.items():
-        if env.get(key_name):
-            readers.append(ModelReader(base, env[key_name], model))
+        key = env.get(key_name.split("#")[0])  # "#lite": the same key, a second model with its own rate limit
+        if key:
+            readers.append(ModelReader(base, key, model))
     if not readers:
         return None
     if env.get("READER_MODEL"):
@@ -262,7 +264,9 @@ def examiner_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = N
     if desk is None:
         return None
     readers = list(desk.readers) if isinstance(desk, ChainReader) else [desk]
-    readers = readers[1:] + readers[:1]
+    # start from the first reader of another provider (another address), else the second model
+    start = next((i for i, r in enumerate(readers) if r.base_url != readers[0].base_url), min(1, len(readers) - 1))
+    readers = readers[start:] + readers[:start]
     first = ModelReader(readers[0].base_url, readers[0].api_key, env.get("EXAMINER_MODEL") or readers[0].model)
     rest = readers[1:]
     return first if not rest else ChainReader([first, *rest])

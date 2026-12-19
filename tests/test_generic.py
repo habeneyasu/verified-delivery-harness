@@ -84,9 +84,9 @@ def test_rounds_ask_suggested_then_model_then_follow_ups(tmp_path: Path) -> None
                       [q("nadia", "Who approves when Omar is away?", "approvals")])
     answers, calls = run(world, model, log)
 
-    assert [a.question_id for a in answers] == ["s-nadia-1", "g1-01", "g2-01"]
+    assert [a.question_id for a in answers][:3] == ["s-nadia-1", "g1-01", "g2-01"]
     assert world.asked[0] == ("nadia", "What counts as urgent?")
-    assert [c["round"] for c in calls] == ["g1", "g2"] and calls[0]["model"] == "fake"
+    assert [c["round"] for c in calls] == ["g1", "g2", "g3"] and calls[0]["model"] == "fake"
     assert load_conversation(log) == answers  # every question and answer is logged
     # the model saw the people, the service tools (not the factory's own) and the answers so far
     assert "omar: Omar · Finance (finance)" in model.prompts[0]
@@ -98,9 +98,11 @@ def test_restart_does_not_ask_again(tmp_path: Path) -> None:
     log = tmp_path / "c.jsonl"
     model = FakeModel([q("omar", "Refund limit?")], [q("nadia", "Weekend rules?")])
     run(FakeWorld(), model, log)
+    first_asked = {a.question for a in load_conversation(log)}
     world2, model2 = FakeWorld(), FakeModel([q("omar", "Another?")], [q("nadia", "More?")])
     answers, calls = run(world2, model2, log)
-    assert world2.asked == [] and calls == [] and len(answers) == 3
+    assert not any(qq in first_asked for _, qq in world2.asked)  # no question is asked twice
+    assert [c["round"] for c in calls] == ["g3"]  # rounds already asked are not run again
 
 
 def test_budget_is_kept(tmp_path: Path) -> None:
@@ -131,7 +133,7 @@ def test_model_failure_still_asks_suggested(tmp_path: Path) -> None:
 
     world = FakeWorld()
     answers, calls = run(world, Silent(), tmp_path / "c.jsonl")
-    assert [a.question_id for a in answers] == ["s-nadia-1"] and len(calls) == 2
+    assert [a.question_id for a in answers] == ["s-nadia-1"] and len(calls) == 3
 
 
 def test_suggested_questions_from_view() -> None:
@@ -248,7 +250,7 @@ def test_discovery_then_mold_end_to_end(tmp_path: Path) -> None:
     mold = load_mold(path)
     assert path == tmp_path / "products/acme/mold.yaml"
     assert mold["built_from"]["conversation"] == "conversations/acme/o1.jsonl"
-    assert [c.get("round") or c.get("stage") for c in calls] == ["g1", "g2", "mold"]
+    assert [c.get("round") or c.get("stage") for c in calls] == ["g1", "g2", "g3", "mold"]
 
 
 # ---- the generic desk (F3) --------------------------------------------------------------------------
@@ -501,7 +503,7 @@ def test_worker_generic_path_goes_live_and_changes(tmp_path: Path, monkeypatch) 
         rows = [json.loads(line) for line in (tmp_path / "ledger/acme-billing.jsonl").read_text().splitlines()]
         assert [r["stage"] for r in rows] == ["discovery", "build", "gate", "checks", "practice", "deploy", "release",
                                               "build", "gate", "checks", "deploy", "release"]
-        assert [c.get("round") or c.get("stage") for c in rows[0]["model_calls"]] == ["g1", "g2", "mold"]
+        assert [c.get("round") or c.get("stage") for c in rows[0]["model_calls"]] == ["g1", "g2", "g3", "mold"]
         assert rows[7]["model_calls"][0]["stage"] == "change"
         v1_checks = json.loads((tmp_path / "checks/acme-billing/v1.json").read_text())
         assert v1_checks["passed"] and v1_checks["summary"]["cases"] == 1
@@ -628,7 +630,7 @@ def test_examiner_uses_a_different_model_when_one_is_available() -> None:
     ex = examiner_from(None, env)
     assert isinstance(ex, ChainReader) and ex.readers[0].model == "gpt-4.1-mini"
     single = examiner_from(None, {"GEMINI_API_KEY": "g", "EXAMINER_MODEL": "gemini-2.5-pro"})
-    assert isinstance(single, ModelReader) and single.model == "gemini-2.5-pro"
+    assert isinstance(single, ChainReader) and single.readers[0].model == "gemini-2.5-pro"
     assert examiner_from(None, {}) is None
 
 
@@ -755,3 +757,23 @@ def test_briefing_reaches_the_question_writer(tmp_path: Path) -> None:
     model = FakeModel([q("omar", "Limit?")], [])
     asyncio.run(discover_unknown(W(), model, ORDER, tmp_path / "c.jsonl", META))
     assert "packing_report" in model.prompts[0] and "packing_report" in model.prompts[1]
+
+
+def test_topics_round_asks_about_what_people_named(tmp_path: Path) -> None:
+    class Topics(FakeModel):
+        async def ask_json(self, prompt: str) -> dict[str, Any] | None:
+            if "stock reply" in prompt:
+                self.prompts.append(prompt)
+                return {"questions": [q("omar", "When does a refund need your approval?", "refunds")]}
+            return await super().ask_json(prompt)
+
+    world = FakeWorld()
+    model = Topics([q("omar", "Limit?")], [])
+    answers, calls = asyncio.run(discover_unknown(world, model, ORDER, tmp_path / "c.jsonl", META))
+    assert answers[-1].question_id == "g3-01" and [c["round"] for c in calls] == ["g1", "g2", "g3"]
+    assert "A2: answer 2" in model.prompts[-1]  # the round sees the answers so far, deflections included
+
+
+def test_gemini_lite_is_a_fallback_with_the_same_key() -> None:
+    r = reader_from(None, {"GEMINI_API_KEY": "g"})
+    assert isinstance(r, ChainReader) and [x.model for x in r.readers] == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
