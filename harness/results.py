@@ -68,15 +68,20 @@ def changes(records: Path, product: str) -> str:
         if not any(r["stage"] == "release" and r.get("version") not in (None, "1") for r in rs):
             continue
         first, rel = rs[0], next(r for r in rs if r["stage"] == "release")
-        gate = _rows_gate(records, product, rel.get("version"))
+        gate = _rows_gate(records, product, rel.get("version"), first["at"], rel["at"])
         out.append(f"| {first.get('run_id', '')[:8]} | {oid.split(':')[-1]} | {first['at'][11:19]} | {rel['at'][11:19]} | "
                    f"{(_t(rel['at']) - _t(first['at'])).total_seconds():.0f} | {gate} |")
     return "\n".join(out)
 
 
-def _rows_gate(records: Path, product: str, version: Any) -> str:
-    p = records / "gate" / product / f"v{version}.json"
-    return str(json.loads(p.read_text()).get("duration_s")) if p.is_file() else "not recorded"
+def _rows_gate(records: Path, product: str, version: Any, start: str, end: str) -> str:
+    """The gate record of this version run between the change's first stage and its release
+    (v2.json, or a later run's copy such as v2.run3.json)."""
+    for p in sorted((records / "gate" / product).glob(f"v{version}*.json")):
+        d = json.loads(p.read_text())
+        if d.get("at") and _t(start) <= _t(d["at"]) <= _t(end):
+            return str(d.get("duration_s"))
+    return "not recorded"
 
 
 def deliveries(records: Path, run_id: str) -> str:
