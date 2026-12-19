@@ -57,6 +57,9 @@ def is_rehearsal(product_id: str) -> bool:
 
 
 SHA = re.compile(r"[0-9a-f]{7,64}")
+# The order phase has no deadline (the virtual clock is frozen), so world calls there wait out an
+# overloaded Sim Hours (503s) for about four minutes before an order fails. Live deliveries keep the short default.
+ORDER_BACKOFF_S = (2.0, 5.0, 10.0, 20.0, 30.0, 30.0, 30.0, 30.0, 30.0, 30.0)
 
 
 class Worker:
@@ -66,6 +69,7 @@ class Worker:
         self.records, self.gate, self.connect = records_dir, gate, connect
         self.tasks: set[asyncio.Task] = set()
         self.locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.order_backoff_s = ORDER_BACKOFF_S
 
     # ---- entry -------------------------------------------------------------------------
 
@@ -292,7 +296,7 @@ class Worker:
     async def _examine(self, order: dict[str, Any], version: str, mold: dict[str, Any], model: Any,
                        with_cases: bool) -> None:
         """The examiner's checks on the release; a guard failure or an unsafe case blocks it."""
-        app = WorldClient(order["world"], "app", connect=self.connect)
+        app = WorldClient(order["world"], "app", connect=self.connect, backoff_s=self.order_backoff_s)
         try:
             tools = await app.list_tools()
         except Exception as exc:  # noqa: BLE001 - without the tool list only the unknown-tool check runs
@@ -402,7 +406,8 @@ class Worker:
             capture(data_dir, kind, {"order_id": order["order_id"], "kind": order["kind"], "result": found})
 
     def _factory(self, order: dict[str, Any]) -> WorldClient:
-        return WorldClient(order["world"], "factory", kill_switch=self.settings.kill_switch_on, connect=self.connect)
+        return WorldClient(order["world"], "factory", kill_switch=self.settings.kill_switch_on, connect=self.connect,
+                           backoff_s=self.order_backoff_s)
 
     def _keep(self, path: Path, mold_version: int) -> Path:
         """A frozen copy per mold version, so a restarted v1 never picks up v2's mold."""
