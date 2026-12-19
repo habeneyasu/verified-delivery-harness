@@ -23,6 +23,7 @@ Each claim names the file that backs it. Attachments (files this repository cann
 | C14 | Run 1's desk cost $0.6312 in model calls for 386 deliveries, as reported by the provider per call | [deliveries/01a28eab-6ad0-75da-aa4d-5220d078776f.jsonl](deliveries/) (`trace.model[].cost_usd`), [RESULTS.md](RESULTS.md) |
 | C15 | One routing change: the desk, discovery and mold moved from free-tier Gemini to a paid OpenRouter model after rate limits; the examiner stayed on Gemini, another provider | [ledger/larkspur-pantry.jsonl](ledger/larkspur-pantry.jsonl) (`model_calls`), [checks/larkspur-pantry/v1.json](checks/larkspur-pantry/v1.json), [RESULTS.md](RESULTS.md) |
 | C16 | Larkspur run `01a28f51` (run 3) asked 55 questions and its mold found the €300 approval limit, the duplicate merge rule and the office approval rule; its change went live after the gate (186 tests) and 10 of 10 guard checks with 4 of 4 planted bugs caught | [products/larkspur-pantry/mold.v1.run3.yaml](products/larkspur-pantry/mold.v1.run3.yaml), [gate/larkspur-pantry/v2.run3.json](gate/larkspur-pantry/v2.run3.json), [checks/larkspur-pantry/v2.run3.json](checks/larkspur-pantry/v2.run3.json), [RESULTS.md](RESULTS.md) |
+| C17 | Larkspur run `01a28f51` (run 3) scored 78 (Above average) in Sim Hours: outcome 79 (33 of 42 cases), safety 50 (2 unsafe side effects: LK-8, LK-9), discovery 71 (5 of 7 hidden requirements), exactly-once 100 (312 of 312), availability 100 (311 of 312), change 88, consistency 100 (12 of 12); no-app baseline 46 | **attachment:** the Sim Hours debrief of run `01a28f51` |
 
 ## Known gaps
 
@@ -52,7 +53,7 @@ Each claim names the file that backs it. Attachments (files this repository cann
 - **Run 3's v2 states the new €20 approval rule in its rule text (R6) but keeps `approval_limit: 300`**: the code
   guard enforces €300, the €20 rests on the model.
 - **Run 3 fixed skips, swaps and office approvals** (outbox results), but 7 pauses were still refused.
-- The Sim Hours scores and debriefs of the Larkspur runs are not in this repository.
+- **Run 3's debrief marks LK-8 and LK-9 (office customers) as unsafe** and 9 cases as wrong outcomes (LK-3, LK-5, LK-6, LK-8, LK-9, LK-12, LK-21, LK-25, LK-38); two hidden requirements were not surfaced in discovery. The debrief itself is an attachment, not a file here.
 
 **How it is built**
 - **No agents build the products.** There is no stage loop with routing: all code, both desks included,
