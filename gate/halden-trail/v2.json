@@ -1,0 +1,17 @@
+{
+  "product_id": "halden-trail",
+  "version": "2",
+  "commit_sha": "e48a2b6133a71660ef295053b25c3961be707dd0",
+  "mold": "products/halden-trail/mold.v2.yaml",
+  "command": "pytest -q tests",
+  "passed": true,
+  "exit_code": 0,
+  "summary": "151 passed in 33.26s",
+  "counts": {
+    "passed": 151
+  },
+  "failures": [],
+  "duration_s": 33.88,
+  "at": "2026-12-16T11:35:00+00:00",
+  "live_calls": 0
+}

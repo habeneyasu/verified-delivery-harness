@@ -1,6 +1,15 @@
 # Brief (kept out of commits)
 The Verified Delivery Harness.md
 
+# Delivery Challenge (separate exercise, not part of the harness)
+Delivery Challenge - Week 2.md
+TRP2_W2_NorthBridge_Data_Revised.*
+.~lock.*#
+delivery-challenge/
+
+# Personal notes (interview prep), not harness records
+notes/INTERVIEW-prep.md
+
 # Secrets and local state
 .env
 .env.*

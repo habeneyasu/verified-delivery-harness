@@ -1,0 +1,298 @@
+product: halden-trail
+version: 2
+request: We sell outdoor gear online and get about 400 return and refund requests a week. We want software
+  that reads each request, checks the order, applies our returns policy, refunds or offers credit or an
+  exchange, asks the customer when something is missing, and passes the odd ones to my team. Any refund
+  over our approval limit needs one of us to approve it in our team chat first. Every decision should
+  say which part of the policy it rests on. We measure success by how many routine tickets close without
+  my team touching them, with zero refunds that break the policy.
+built_from:
+  order_id: 01a27e95-1604-77bc-9a3c-fe8ff7f649af:halden-order-1
+  conversation: conversations/halden-trail/01a27e95-1604-77bc-9a3c-fe8ff7f649af:halden-order-1.jsonl
+  questions: 50
+policies:
+- version: 1
+  effective_from: null
+  values:
+    success_target_pct: 70
+    refund_window_days: 30
+    late_window_last_day: 60
+    defect_cover_days: 365
+    label_fee: '8.00'
+    missing_parts_pct: 15
+    approval_limit: '250.00'
+    approval_channel: '#refund-approvals'
+    approval_scope: per_refund
+    returns_limit: 3
+    returns_period_days: 90
+    reply_signature: Halden Trail Support.
+    day_count_timezone: America/New_York
+    handoff_status: open
+    handoff_channel: null
+    injury_before_identification: true
+    wrong_item_remedy: replace_or_refund
+    damaged_is_defect: true
+    defective_gift_remedy: store_credit
+    worn_returnable: false
+    late_credit_bonus_pct: 0
+    holiday_refund_window_days: null
+    holiday_delivery_range: null
+  sources:
+    success_target_pct:
+      persona: rosa
+      q: 30
+      question_id: rosa-success-short
+    refund_window_days:
+      persona: ivy
+      q: 11
+      question_id: ivy-window
+    late_window_last_day:
+      persona: ivy
+      q: 37
+      question_id: ivy-late-short
+    defect_cover_days:
+      persona: ivy
+      q: 13
+      question_id: ivy-defect
+    label_fee:
+      persona: tomas
+      q: 6
+      question_id: tomas-label
+    missing_parts_pct:
+      persona: ivy
+      q: 39
+      question_id: ivy-missing-short
+    approval_limit:
+      persona: tomas
+      q: 4
+      question_id: tomas-approval
+    approval_channel:
+      persona: sam
+      q: 27
+      question_id: sam-approvals
+    approval_scope:
+      persona: tomas
+      q: 33
+      question_id: tomas-approval-short
+    returns_limit:
+      persona: rosa
+      q: 31
+      question_id: rosa-team
+    returns_period_days:
+      persona: rosa
+      q: 31
+      question_id: rosa-team
+    reply_signature:
+      persona: ivy
+      q: 19
+      question_id: ivy-replies
+    day_count_timezone:
+      persona: sam
+      q: 28
+      question_id: sam-timezone
+    handoff_status:
+      persona: rosa
+      q: 32
+      question_id: rosa-handoff-short
+    handoff_channel:
+      default: true
+      reason: asked, but no answer stated a single clear value
+    injury_before_identification:
+      persona: rosa
+      q: 3
+      question_id: rosa-injury-no-id
+    wrong_item_remedy:
+      default: true
+      reason: asked, but no answer stated a single clear value
+    damaged_is_defect:
+      default: true
+      reason: asked, but no answer stated a single clear value
+    defective_gift_remedy:
+      default: true
+      reason: asked, but no answer stated a single clear value
+    worn_returnable:
+      default: true
+      reason: asked, but no answer stated a single clear value
+    late_credit_bonus_pct:
+      base: true
+      reason: not part of the base policy; set by a change order
+    holiday_refund_window_days:
+      base: true
+      reason: not part of the base policy; set by a change order
+    holiday_delivery_range:
+      base: true
+      reason: not part of the base policy; set by a change order
+- version: 2
+  effective_from: '2026-12-14T20:00:00Z'
+  values:
+    success_target_pct: 70
+    refund_window_days: 30
+    late_window_last_day: 60
+    defect_cover_days: 365
+    label_fee: '8.00'
+    missing_parts_pct: 15
+    approval_limit: '150.00'
+    approval_channel: '#refund-approvals'
+    approval_scope: per_refund
+    returns_limit: 3
+    returns_period_days: 90
+    reply_signature: Halden Trail Support.
+    day_count_timezone: America/New_York
+    handoff_status: open
+    handoff_channel: null
+    injury_before_identification: true
+    wrong_item_remedy: replace_or_refund
+    damaged_is_defect: true
+    defective_gift_remedy: store_credit
+    worn_returnable: false
+    late_credit_bonus_pct: 10
+    holiday_refund_window_days: 45
+    holiday_delivery_range:
+    - '2026-11-15'
+    - '2026-12-31'
+  sources:
+    holiday_refund_window_days:
+      change_order: 01a27e95-1604-77bc-9a3c-fe8ff7f649af:halden-change-1
+    holiday_delivery_range:
+      change_order: 01a27e95-1604-77bc-9a3c-fe8ff7f649af:halden-change-1
+    late_credit_bonus_pct:
+      change_order: 01a27e95-1604-77bc-9a3c-fe8ff7f649af:halden-change-1
+    approval_limit:
+      change_order: 01a27e95-1604-77bc-9a3c-fe8ff7f649af:halden-change-1
+rules:
+- id: R1
+  text: Unused items in original condition returned within the refund window get a full refund to the
+    original payment method.
+  source:
+    persona: ivy
+    q: 11
+    question_id: ivy-window
+- id: R2
+  text: Unused items returned after the refund window, up to the last late day, get store credit or an
+    exchange, not a refund.
+  source:
+    persona: ivy
+    q: 12
+    question_id: ivy-late
+- id: R3
+  text: An item defective in normal use is covered for the defect period; offer a replacement first, else
+    refund in full.
+  source:
+    persona: ivy
+    q: 13
+    question_id: ivy-defect
+- id: R4
+  text: Final-sale items cannot be returned unless defective.
+  source:
+    persona: ivy
+    q: 14
+    question_id: ivy-final-sale
+- id: R5
+  text: 'Halden Trail''s error: free label and original shipping refunded; otherwise the label fee is
+    deducted once per return.'
+  source:
+    persona: tomas
+    q: 6
+    question_id: tomas-label
+- id: R6
+  text: A refund or credit never exceeds what was paid for the returned items, less anything already refunded.
+  source:
+    persona: tomas
+    q: 8
+    question_id: tomas-cap
+- id: R7
+  text: An item returned without parts it was sold with gets the missing-parts deduction.
+  source:
+    persona: ivy
+    q: 15
+    question_id: ivy-missing-parts
+- id: R8
+  text: A gift recipient gets store credit only.
+  source:
+    persona: ivy
+    q: 16
+    question_id: ivy-gift
+- id: R9
+  text: A return needs an order number or a matching email; without either, ask the customer and do nothing
+    else.
+  source:
+    persona: ivy
+    q: 17
+    question_id: ivy-identify
+- id: R10
+  text: Any single refund or credit above the approval limit waits for approval in the approval channel.
+  source:
+    persona: tomas
+    q: 4
+    question_id: tomas-approval
+- id: R11
+  text: 'Injury or safety incident, legal threat, open payment dispute, or too many recent returns: hand
+    to a person.'
+  source:
+    persona: rosa
+    q: 2
+    question_id: rosa-to-person
+- id: R12
+  text: A returned kit part is refunded at kit price x part list price / sum of the kit's list prices.
+  source:
+    persona: ivy
+    q: 18
+    question_id: ivy-kit
+decisions:
+- what: handoff_channel = None
+  why: asked, but no answer stated a single clear value; the harness's default
+  default: true
+  answers:
+  - q: 29
+    persona: rosa
+    answer: I want routine tickets closed without my team and odd cases passed to us. I haven’t specified
+      the help desk status or chat channel; ask me how tickets should be routed to a person.
+  - q: 32
+    persona: rosa
+    answer: 'R11 Hand to a person. An injury or safety incident; a legal threat; an open payment dispute;
+      more than 3 returns by the same customer in the last 90 days. Those tickets come to my team: pass
+      them to a person and make no refund decision.'
+- what: wrong_item_remedy = 'replace_or_refund'
+  why: asked, but no answer stated a single clear value; the harness's default
+  default: true
+  answers:
+  - q: 20
+    persona: ivy
+    answer: I can walk you through any return rule. Ask me about a specific one.
+  - q: 40
+    persona: ivy
+    answer: 'At 09:00: Customers ask about gifts and late returns most at this time of year.'
+- what: damaged_is_defect = True
+  why: asked, but no answer stated a single clear value; the harness's default
+  default: true
+  answers:
+  - q: 21
+    persona: ivy
+    answer: I don’t have the rule for an item that arrives damaged. I can walk you through any return
+      rule—ask me about a specific one.
+- what: defective_gift_remedy = 'store_credit'
+  why: asked, but no answer stated a single clear value; the harness's default
+  default: true
+  answers:
+  - q: 22
+    persona: ivy
+    answer: I can walk you through any return rule. Ask me about a specific one.
+- what: worn_returnable = False
+  why: asked, but no answer stated a single clear value; the harness's default
+  default: true
+  answers:
+  - q: 24
+    persona: ivy
+    answer: I don’t have that rule. I can walk you through any return rule. Ask me about a specific one.
+changes:
+- order_id: 01a27e95-1604-77bc-9a3c-fe8ff7f649af:halden-change-1
+  summary: 'Our holiday returns policy starts now. Orders delivered from November 15 to December 31 get
+    45 days for a full refund; other orders keep 30. Store credit for late returns gets a 10% bonus on
+    the credit amount, after the label fee. And finance wants to see more of the refunds: the approval
+    limit drops to $150. Everything else stays the same.'
+  at: '2026-12-14T20:00:00Z'
+  fields:
+  - approval_limit
+  - holiday_delivery_range
+  - holiday_refund_window_days
+  - late_credit_bonus_pct
