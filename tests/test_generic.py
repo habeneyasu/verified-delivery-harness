@@ -184,10 +184,11 @@ def test_mold_values_are_checked_against_the_answers() -> None:
         {"id": "R1", "text": "duplicate id", "q": [1]},
     ]}
     m = check_mold(found, CONVO, REQ)
-    assert m["values"] == {"approval_limit": 300, "urgent_days": 3, "reply_signature": "Acme Billing",
+    assert m["values"] == {"approval_limit": 300, "urgent_days": None, "reply_signature": "Acme Billing",
                            "approval_channel": "#finance-approvals"}
     assert m["sources"]["approval_limit"] == {"persona": "omar", "q": 2, "question_id": "g1-01"}
     assert m["sources"]["urgent_days"]["default"] and "do not state it" in m["sources"]["urgent_days"]["reason"]
+    assert "not used" in m["sources"]["urgent_days"]["reason"]  # a number nobody said is not used
     assert m["sources"]["reply_signature"] == {"default": True, "reason": "nobody said; plain sign-off"}
     assert m["sources"]["approval_channel"]["default"]
     assert [r["id"] for r in m["rules"]] == ["R1", "R2"]

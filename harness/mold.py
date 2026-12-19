@@ -419,7 +419,8 @@ def check_mold(found: dict[str, Any] | None, answers: list[Answer], request: str
     """The model's values and rules, checked against the conversation.
 
     Kept as stated only if they cite an answer that exists and, for a number, the number is in that
-    answer. Anything else is kept as a default with the reason, so the mold never claims a source it lacks.
+    answer. Anything else is kept as a default with the reason, so the mold never claims a source it lacks;
+    a number no answer states is recorded but set to None, so it is not used.
     """
     by_n = {a.n: a for a in answers}
     values: dict[str, Any] = {}
@@ -445,6 +446,10 @@ def check_mold(found: dict[str, Any] | None, answers: list[Answer], request: str
                                     f"{qs} do not state it; kept as a default to confirm")
         else:
             sources[name] = _source_of(qs, by_n)
+        if sources[name].get("default") and isinstance(value, (int, float)) and not isinstance(value, bool):
+            values[name] = None  # no number the client did not say: a guessed limit of 0 would hold every refund
+            sources[name]["reason"] += f"; not used (the model's {value!r} is not in the conversation)"
+            decisions[-1]["why"] = sources[name]["reason"]
 
     seen: set[str] = set()
     for item in (found or {}).get("rules") or []:
