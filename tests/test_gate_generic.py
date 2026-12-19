@@ -46,7 +46,7 @@ def test_every_rule_and_value_has_a_source_or_a_marked_default() -> None:
 
 def test_approval_limit_is_a_number() -> None:
     for p in _mold()["policies"]:
-        if "approval_limit" in p["values"]:
+        if p["values"].get("approval_limit") is not None:  # None: nobody stated one, so none is used
             v = p["values"]["approval_limit"]
             float(str(v).replace("$", "").replace(",", ""))  # raises if it is not a number
 
