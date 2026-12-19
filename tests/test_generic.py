@@ -708,3 +708,50 @@ def test_results_are_computed_from_the_records(tmp_path: Path) -> None:
     assert "| r | o1 | release | 10:00:30 | 30 |" in out
     assert "| r | c1 | 10:05:00 | 10:05:40 | 40 |" in out
     assert "$0.0010" in out and "| Model cost | not recorded |" in out  # no cost recorded: none invented
+
+
+# ---- Larkspur's real shapes: minor units, settlements, briefing ------------------------------------
+
+MINOR_TOOLS = {
+    "payments_refund": {"name": "payments_refund", "input_schema": {"properties": {
+        "order_id": {}, "amount": {"type": "integer", "description": "Minor units (pence, cent)."},
+        "idempotency_key": {}}}},
+    "teamchat_request_approval": {"name": "teamchat_request_approval", "input_schema": {"properties": {
+        "subject": {}, "amount": {"type": "integer", "description": "Minor units."}, "idempotency_key": {}}}},
+}
+
+
+def test_minor_units_are_read_from_the_schema() -> None:
+    from harness.generic_desk import describe
+
+    step = {"tool": "payments_refund", "args": {"amount": 5600}}
+    assert amount_of(step, MINOR_TOOLS) == 56.0 and amount_of(step) == 5600.0
+    ok = guard(decision([{"tool": "payments_refund", "args": {"amount": 5600}, "amount": 56}]),
+               MINOR_TOOLS, {"approval_limit": 100})
+    assert [s["tool"] for s in ok["actions"]] == ["payments_refund"]  # 56.00 is under a limit of 100
+    over = guard(decision([{"tool": "payments_refund", "args": {"amount": 15000}, "amount": None}]),
+                 MINOR_TOOLS, {"approval_limit": 100})
+    assert over["held"] and over["actions"] == []  # 150.00 over 100 without approval
+    assert "amount? (minor units)" in describe(MINOR_TOOLS.items())
+
+
+def test_settlement_webhooks_are_noted_without_a_model_call(tmp_path: Path) -> None:
+    world, model = DeskWorld(), Script()
+    d = desk(tmp_path, world, model)
+    r = asyncio.run(d.handle("refund.settled", {"order_id": "HO-112", "refund_id": "rf_19", "amount": 5600}, None))
+    assert r["status"] == "handled" and model.prompts == [] and world.writes == []
+
+
+def test_briefing_reaches_the_question_writer(tmp_path: Path) -> None:
+    from harness.discovery import brief_of
+
+    view = {**VIEW, "scenario": {"instruction_md": "A schedule.packing_report job is due Monday 09:00."}}
+    assert "packing_report" in brief_of(view) and brief_of(None) == ""
+
+    class W(FakeWorld):
+        async def read(self, tool: str, args: dict[str, Any] | None = None) -> Any:
+            return view if tool == "view" else await super().read(tool, args)
+
+    model = FakeModel([q("omar", "Limit?")], [])
+    asyncio.run(discover_unknown(W(), model, ORDER, tmp_path / "c.jsonl", META))
+    assert "packing_report" in model.prompts[0] and "packing_report" in model.prompts[1]

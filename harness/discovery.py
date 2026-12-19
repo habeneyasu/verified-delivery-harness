@@ -161,6 +161,11 @@ Request:
 {request}
 >>>
 
+Briefing:
+<<<
+{brief}
+>>>
+
 People you can ask (id, name and role):
 {people}
 
@@ -183,6 +188,11 @@ Client: {client}
 Request:
 <<<
 {request}
+>>>
+
+Briefing:
+<<<
+{brief}
 >>>
 
 People you can ask (id, name and role):
@@ -212,6 +222,13 @@ def _personas(view: Any) -> list[dict[str, Any]]:
     if not isinstance(view, dict):
         return []
     return [p for p in view.get("personas") or view.get("people") or [] if isinstance(p, dict)]
+
+
+def brief_of(view: Any, limit: int = 4000) -> str:
+    """The scenario's briefing as `view` gives it (it can name jobs and webhooks the request does not)."""
+    sc = view.get("scenario") if isinstance(view, dict) else None
+    text = (sc or {}).get("instruction_md") or (sc or {}).get("brief") or "" if isinstance(sc, dict) else ""
+    return str(text)[:limit]
 
 
 def describe_people(view: Any) -> str:
@@ -303,7 +320,8 @@ async def discover_unknown(
     if not asked(FIRST_ROUND):
         first = suggested_questions(view)
         found = await writer.ask_json(ROUND1_PROMPT.format(
-            client=client, request=request, people=describe_people(view), tools=describe_tools(view, tools),
+            client=client, request=request, brief=brief_of(view), people=describe_people(view),
+            tools=describe_tools(view, tools),
             limit=max(0, ROUND1_MAX - len(first))))
         calls.append({"round": FIRST_ROUND, **((found or {}).get("_model") or {})})
         first += parse_questions(found, people, FIRST_ROUND, ROUND1_MAX - len(first), {q.text.lower() for q in first})
@@ -314,7 +332,7 @@ async def discover_unknown(
     room = max_questions - len(answers)
     if room > 0 and answers and not asked(FOLLOW_UP):
         found = await writer.ask_json(FOLLOW_UP_PROMPT.format(
-            client=client, request=request, people=describe_people(view),
+            client=client, request=request, brief=brief_of(view), people=describe_people(view),
             conversation=_conversation_text(answers), limit=room))
         calls.append({"round": FOLLOW_UP, **((found or {}).get("_model") or {})})
         follow = parse_questions(found, people, FOLLOW_UP, room, {a.question.lower() for a in answers})
