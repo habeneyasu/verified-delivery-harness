@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -148,7 +149,7 @@ def _resolve(name: str, people: set[str], names: dict[str, str]) -> str | None:
 # ---- an unknown client: the model writes the questions ---------------------------------------------
 
 ROUND1_MAX = 30  # first questions, including the people's own suggested questions
-FIRST_ROUND, FOLLOW_UP, TOPICS, SUGGESTED = "g1", "g2", "g3", "s"  # id prefixes; a restart skips a round already asked
+FIRST_ROUND, FOLLOW_UP, TOPICS, WORDS, SUGGESTED = "g1", "g2", "g3", "g4", "s"  # id prefixes; a restart skips a round already asked
 WORLD_TOOLS = {"view", "ask_person", "mark_build_complete", "report_change_live"}  # the factory's own tools
 
 ROUND1_PROMPT = """You are the discovery step of a software factory. A client ordered an app.
@@ -312,6 +313,32 @@ def parse_questions(found: dict[str, Any] | None, people: set[str], prefix: str,
     return out
 
 
+NAMED_TOPICS = (re.compile(r"ask me about ([^.?!]+)", re.I), re.compile(r"i look after ([^.?!]+)", re.I))
+
+
+def topic_questions(answers: list[Answer], people: set[str], room: int) -> list[Question]:
+    """Their own words back to them, written by code: for each "Ask me about X, Y or Z" or "I look after X"
+    in an answer, ask that person "Tell me about X." People here answer questions in their topic words and
+    deflect reworded ones, so the words are not rewritten."""
+    seen = {a.question.lower() for a in answers}
+    out: list[Question] = []
+    for a in answers:
+        if people and a.persona not in people:
+            continue
+        for pattern in NAMED_TOPICS:
+            for m in pattern.finditer(a.answer):
+                for topic in re.split(r",\s*|\s+or\s+|\s+and\s+", m.group(1)):
+                    topic = topic.strip(" .")
+                    text = f"Tell me about {topic}."
+                    if not topic or topic.lower().startswith(("anything", "something")) or text.lower() in seen:
+                        continue
+                    if len(out) >= room:
+                        return out
+                    seen.add(text.lower())
+                    out.append(Question(f"{WORDS}-{len(out) + 1:02d}", a.persona, text, (topic[:40],)))
+    return out
+
+
 def _conversation_text(answers: list[Answer]) -> str:
     return "\n".join(f"Q{a.n} to {a.persona}: {a.question}\nA{a.n}: {a.answer[:600]}" for a in answers)[-12000:]
 
@@ -374,4 +401,10 @@ async def discover_unknown(
         topics = parse_questions(found, people, TOPICS, room, {a.question.lower() for a in answers})
         log.info("discovery round 3: %d questions on the topics people named", len(topics))
         answers = await run_discovery(world, topics, log_path, meta, max_questions)
+
+    room = max_questions - len(answers)
+    if room > 0 and answers and not asked(WORDS):
+        words = topic_questions(answers, people, room)
+        log.info("discovery round 4: %d questions in the people's own topic words", len(words))
+        answers = await run_discovery(world, words, log_path, meta, max_questions)
     return answers, calls
