@@ -90,7 +90,9 @@ or the decision:
   the rules say), and the ticket's status (where a status tool exists), unless a rule says otherwise.
 - Use only ids and amounts found in the delivery or read from the systems; compute amounts as the rules say.
   Before a write that names a channel, customer, subscription or other record, read it first if a read tool
-  can give its exact name or id (a record may be keyed by customer, not by order).
+  can give its exact name or id (a record may be keyed by customer, not by order). Related records often
+  share a number under another prefix: if a subscription id is unknown, try the one built from the ticket's
+  order id (order LRO-3 -> subscription LRS-3) with the read tool, and write only with an id a read confirmed.
 - Write each tool's args exactly as its schema says, in its units: "minor units" means cents (12.50 -> 1250).
 - If the rules do not cover the case or facts are missing, do what the rules say for that
   (ask, or hand to a person) and move no money.
