@@ -26,7 +26,11 @@ from harness.config import Settings
 from harness.db import Store
 from harness.front_door import REPO_URL
 from harness.gate import run_gate
-from harness.mold import ChangeNotUnderstood, change_mold, discover_mold, load_mold, mold_path, parse_time
+from harness.mold import (
+    ChangeNotUnderstood, change_mold, change_unknown_mold, discover_mold, discover_unknown_mold, load_mold, mold_path,
+    parse_time,
+)
+from harness.reading import reader_from
 from harness.records import BUILD_HARNESS, commit_sha, ledger, release
 from harness.versions import STUB, Versions
 from harness.world import WorldClient, WorldError
@@ -40,10 +44,15 @@ class OrderFailed(Exception):
 
 
 def script_for(product_id: str) -> Any | None:
-    """The discovery script for a client. Wednesday has one: Halden Trail. None = rehearsal (a stub product)."""
+    """The discovery script for a known client (Halden Trail). None = the generic path (or the stub, if set)."""
     if "halden" in product_id:
         return importlib.import_module("harness.halden_trail.script")
     return None
+
+
+def is_rehearsal(product_id: str) -> bool:
+    """The contract check's clients ("Contract check shop", "check-client_name") get the stub, not discovery."""
+    return product_id.startswith(("contract-check", "check-client"))
 
 
 SHA = re.compile(r"[0-9a-f]{7,64}")
@@ -114,7 +123,10 @@ class Worker:
         script = script_for(pid)
         sha = commit_sha()
         if script is None:
-            await self._stub(order, world, "1", sha)
+            if self.settings.stub_unknown or is_rehearsal(pid):
+                await self._stub(order, world, "1", sha)
+            else:
+                await self.new_generic(order, world, sha)
             return
 
         await self._state(order, "discovering", "discovery: asking the client's people")
@@ -159,7 +171,10 @@ class Worker:
             raise OrderFailed(f"{pid} has no live version in run {run} to change")
         version = str(int(live["version"]) + 1)
         if script is None:
-            await self._stub(order, world, version, sha)
+            if live["mold_path"] == STUB:
+                await self._stub(order, world, version, sha)
+            else:
+                await self.change_generic(order, world, version, live, sha)
             return
 
         await self._state(order, "building", f"build: mold for v{version} from the change order")
@@ -182,6 +197,78 @@ class Worker:
                replaced=old, commit_sha=sha)
 
         rel = self._release(pid, version, sha, f"Refund desk v{version}, mold v{mold['version']}.")
+        await world.read("report_change_live", self._change_live(ext, rel))
+        release(self.records, pid, version, sha, ext, run, order.get("virtual_now"))
+        ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, commit_sha=sha)
+        await self._state(order, "live", f"live: v{version} serving", release=rel)
+
+    # ---- generic path (a client with no script: Friday's scenario) ----------------------------
+
+    def _model(self, order: dict[str, Any]) -> Any:
+        model = reader_from(order.get("gateway"))
+        if model is None:
+            raise OrderFailed("no model available: the order offered no gateway and no model key is set")
+        return model
+
+    async def new_generic(self, order: dict[str, Any], world: WorldClient, sha: str) -> None:
+        """Discovery by model -> mold v1 checked against the conversation -> gate -> generic desk live."""
+        pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        ext = order.get("ext_order_id") or oid
+        model = self._model(order)
+        await self._state(order, "discovering", "discovery: the model writes questions for the client's people")
+        path, calls = await discover_unknown_mold(world, model, order, self.records)
+        mold = load_mold(path)
+        released = self._keep(path, mold["version"])
+        ledger(self.records, pid, "discovery", order_id=oid, run_id=run, mold=str(released),
+               mold_version=mold["version"], questions=mold["built_from"]["questions"],
+               defaults=sum(1 for d in mold.get("decisions", []) if d.get("default")), model_calls=calls)
+
+        await self._state(order, "building", "build: generic desk at the release commit with mold v1")
+        ledger(self.records, pid, "build", order_id=oid, run_id=run, commit_sha=sha, harness=BUILD_HARNESS,
+               product="harness/generic_desk.py")
+
+        await self._state(order, "testing", "gate: offline tests with the mold")
+        await self._gate(order, "1", released, sha)
+        await self._practice(order, world)
+        await self._hold(order)
+
+        await self._state(order, "deploying", "deploy: start v1, check health, switch live")
+        port = await self.versions.start(run, pid, "1", oid, str(released), sha, mold["version"])
+        await self.versions.switch(run, pid, "1")
+        ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version="1", port=port, commit_sha=sha)
+
+        rel = self._release(pid, "1", sha, f"Generic desk v1, mold v{mold['version']} "
+                                           f"({len(mold['rules'])} rules). Build: {BUILD_HARNESS}.")
+        await world.read("mark_build_complete", {"order_id": ext, "release": rel})
+        release(self.records, pid, "1", sha, ext, run, order.get("virtual_now"))
+        ledger(self.records, pid, "release", order_id=oid, run_id=run, version="1", commit_sha=sha)
+        await self._state(order, "live", "live: v1 serving", release=rel)
+
+    async def change_generic(self, order: dict[str, Any], world: WorldClient, version: str,
+                             live: dict[str, Any], sha: str) -> None:
+        """Change order -> mold with a dated policy -> gate -> new version beside the old -> switch."""
+        pid, oid, run = order["product_id"], order["order_id"], order["run_id"]
+        ext = order.get("ext_order_id") or oid
+        await self._state(order, "building", f"build: mold for v{version} from the change order")
+        try:
+            mold, call = await change_unknown_mold(self._model(order), mold_path(self.records, pid), order)
+        except ChangeNotUnderstood as exc:
+            raise OrderFailed(str(exc)) from exc
+        released = self._keep(mold_path(self.records, pid), mold["version"])
+        ledger(self.records, pid, "build", order_id=oid, run_id=run, commit_sha=sha, harness=BUILD_HARNESS,
+               mold=str(released), mold_version=mold["version"], changed=mold["changes"][-1]["fields"],
+               rules_changed=mold["changes"][-1].get("rules", []), model_calls=[call])
+
+        await self._state(order, "testing", "gate: offline tests with the new mold")
+        await self._gate(order, version, released, sha)
+
+        await self._state(order, "deploying", f"deploy: start v{version} beside v{live['version']}, then switch")
+        port = await self.versions.start(run, pid, version, oid, str(released), sha, mold["version"])
+        old = await self.versions.switch(run, pid, version)
+        ledger(self.records, pid, "deploy", order_id=oid, run_id=run, version=version, port=port,
+               replaced=old, commit_sha=sha)
+
+        rel = self._release(pid, version, sha, f"Generic desk v{version}, mold v{mold['version']}.")
         await world.read("report_change_live", self._change_live(ext, rel))
         release(self.records, pid, version, sha, ext, run, order.get("virtual_now"))
         ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, commit_sha=sha)
