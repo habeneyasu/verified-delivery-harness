@@ -162,8 +162,13 @@ def make_desk(args: argparse.Namespace, store: Store) -> Any:
     kill_file = Path(args.db).parent / "KILL"
     world = WorldClient(order["world"], "app",
                         kill_switch=lambda: kill_file.exists() or os.environ.get("HARNESS_KILL") == "1")
-    return Desk(store, world, args.run_id, args.product_id, load_mold(Path(args.mold)),
-                reader_from(order.get("gateway")), args.version)
+    mold = load_mold(Path(args.mold))
+    if mold.get("kind") == "generic":  # a client with no script: the model decides, code guards
+        from harness.generic_desk import GenericDesk
+
+        return GenericDesk(store, world, args.run_id, args.product_id, mold, reader_from(order.get("gateway")),
+                           args.version, order.get("client_name") or "")
+    return Desk(store, world, args.run_id, args.product_id, mold, reader_from(order.get("gateway")), args.version)
 
 
 def main() -> None:

@@ -31,7 +31,12 @@ V2_TESTS = [
     "test_holiday_window_45_days_only_for_holiday_deliveries",
 ]
 
-pytestmark = pytest.mark.skipif(not MOLD, reason="gate only: GATE_MOLD not set")
+def _generic() -> bool:
+    return bool(MOLD) and load_mold(Path(MOLD)).get("kind") == "generic"
+
+
+pytestmark = [pytest.mark.skipif(not MOLD, reason="gate only: GATE_MOLD not set"),
+              pytest.mark.skipif(_generic(), reason="a generic mold: tests/test_gate_generic.py checks it")]
 
 
 def _policies() -> list[dict]:

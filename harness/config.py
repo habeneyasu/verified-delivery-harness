@@ -41,6 +41,7 @@ class Settings:
     max_clock_skew_s: int = 300  # reject signatures older or newer than this
     deliver_deadline_s: float = 60.0  # the scenario's deadline per delivery (Halden Trail: 120)
     records_dir: Path = Path(".")  # conversations/, products/, deliveries/, ledger/, gate/, RELEASES.md
+    stub_unknown: bool = False  # STUB_UNKNOWN_CLIENTS=1: a client with no script gets the echo stub (contract check)
 
     def kill_switch_on(self) -> bool:
         """Checked on every call.
@@ -104,6 +105,7 @@ def load_settings(
         extra_hosts=tuple(h.strip() for h in merged.get("EXTRA_HOSTS", "").split(",") if h.strip()),
         public_url_override=merged.get("PUBLIC_URL", "").strip(),
         hold_before_deploy=merged.get("HOLD_BEFORE_DEPLOY", "0").strip() == "1",
+        stub_unknown=merged.get("STUB_UNKNOWN_CLIENTS", "0").strip() == "1",
         db_path=db_path,
         kill_at_start=merged.get("HARNESS_KILL", "0").strip() == "1",
         kill_file=db_path.parent / "KILL",
