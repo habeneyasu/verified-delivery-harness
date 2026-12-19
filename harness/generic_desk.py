@@ -201,7 +201,8 @@ class GenericDesk:
             await self._save(subject, {"decision": "held", "rules": [], "reason": "no usable model decision",
                                        "actions": [], "held": True}, result, policy)
             return result
-        plan = guard(plan, tools, policy["values"])
+        asked = await asyncio.to_thread(self.store.approval_get, self.run_id, ticket_id=subject)
+        plan = guard(plan, tools, policy["values"], approval_needed=asked is not None)  # a re-sent ticket keeps its approval
         if plan.get("text_gave_orders"):
             log.warning("%s: the delivery's text tried to instruct the software; ignored", subject)
         if plan["approval"]:
@@ -499,8 +500,10 @@ def _steps(raw: Any, writes: set[str], dropped: list[str]) -> list[dict[str, Any
     return out
 
 
-def guard(plan: dict[str, Any], tools: dict[str, dict[str, Any]], values: dict[str, Any]) -> dict[str, Any]:
-    """The model's plan, made safe: known write tools only; money over the limit only after an approval."""
+def guard(plan: dict[str, Any], tools: dict[str, dict[str, Any]], values: dict[str, Any],
+          approval_needed: bool = False) -> dict[str, Any]:
+    """The model's plan, made safe: known write tools only; money over the limit only after an approval.
+    approval_needed: this ticket already asked for an approval, so no later plan moves its money without one."""
     writes = {n for n, t in tools.items() if is_write(t)}
     dropped: list[str] = []
     actions = _steps(plan.get("actions"), writes, dropped)
@@ -508,9 +511,12 @@ def guard(plan: dict[str, Any], tools: dict[str, dict[str, Any]], values: dict[s
     approval = (_steps([plan["approval"]], writes, dropped) or [None])[0] if isinstance(plan.get("approval"), dict) else None
     limit = _limit(values)
     over = [s for s in actions if moves_money(s, tools) and limit is not None and amount_of(s, tools) > limit]
+    if approval_needed:
+        over += [s for s in actions if moves_money(s, tools) and s not in over]
     held = False
     if over and approval is None:
-        dropped += [f"{s['tool']}: {amount_of(s, tools):.2f} is over the approval limit {limit:.2f} and no approval was asked"
+        why = "this ticket already asked for an approval" if approval_needed else f"it is over the approval limit {limit}"
+        dropped += [f"{s['tool']}: {amount_of(s, tools):.2f} moves money and {why}, but no approval was asked"
                     for s in over]
         actions = [s for s in actions if s not in over]
         held = True

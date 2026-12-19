@@ -822,3 +822,12 @@ def test_a_refused_approval_request_is_corrected_once_then_held(tmp_path: Path) 
     model2 = Script(decision([credit(400)], ask("#x")), decision([credit(400)]))  # drops the approval: held
     r2 = asyncio.run(desk(tmp_path / "b", world2, model2).handle("ticket.created", {"ticket_id": "C-9"}, None))
     assert r2["status"] == "handled" and "held" in r2["summary"] and world2.writes == []
+
+
+def test_a_re_sent_ticket_that_asked_for_approval_never_moves_money_without_one(tmp_path: Path) -> None:
+    # LK-5 in Larkspur run 1: the approval request failed, the ticket came again, the new plan dropped the approval
+    world = DeskWorld()
+    d = desk(tmp_path, world, Script(decision([credit(30), {"tool": "cases_reply", "args": {"text": "Done"}}])))
+    d.store.approval_create("r1", "C-5", {"decision": "credit"}, 2)  # the first attempt asked for one
+    r = asyncio.run(d.handle("ticket.created", {"ticket_id": "C-5"}, "2026-12-18T10:00:00Z"))
+    assert [w[0] for w in world.writes] == ["cases_reply"] and "held" in r["summary"]  # the credit was dropped
