@@ -81,3 +81,57 @@ def commit_sha(repo_dir: Path = Path(".")) -> str:
         return out.stdout.strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
         return "unknown"
+
+
+# ---- the product's own repository (the Sim Hours sandbox, Final 2) ------------------------------------
+
+GIT_TIMEOUT_S = 60
+APP_CODE = Path(__file__).resolve().parent / "generic_desk.py"
+
+
+def _git(repo: Path, *args: str) -> str:
+    out = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
+    if out.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {out.stderr.strip()[:200]}")  # never echoes the remote URL
+    return out.stdout.strip()
+
+
+def product_commit(records_dir: Path, product_id: str, version: str, run_id: str, order_id: str,
+                   env: dict[str, str] | None = None) -> str | None:
+    """With SIMHOURS_GIT_REMOTE set: commit the product's mold, conversation, gate and checks records and the
+    app's code to its own repository, push it, and return the commit (the release names it). Else None.
+    A failure is logged and returns None: the release then names the harness commit."""
+    env = dict(os.environ if env is None else env)
+    remote = env.get("SIMHOURS_GIT_REMOTE", "").strip()
+    if not remote:
+        return None
+    repo = Path(env.get("SIMHOURS_WORKDIR") or records_dir) / "repos" / product_id
+    try:
+        repo.mkdir(parents=True, exist_ok=True)
+        if not (repo / ".git").exists():
+            _git(repo, "init", "-q", "-b", "main")
+            _git(repo, "config", "user.name", "verified-delivery-harness")
+            _git(repo, "config", "user.email", "harness@verified-delivery.invalid")
+        for sub in (f"products/{product_id}", f"conversations/{product_id}", f"gate/{product_id}",
+                    f"checks/{product_id}"):
+            src = records_dir / sub
+            if src.is_dir():
+                dst = repo / sub.split("/")[0]
+                dst.mkdir(exist_ok=True)
+                for f in src.iterdir():
+                    if f.is_file():
+                        (dst / f.name.replace(":", "_")).write_bytes(f.read_bytes())
+        led = records_dir / "ledger" / f"{product_id}.jsonl"
+        if led.is_file():
+            (repo / "ledger.jsonl").write_bytes(led.read_bytes())
+        if APP_CODE.is_file():
+            (repo / "app").mkdir(exist_ok=True)
+            (repo / "app" / APP_CODE.name).write_bytes(APP_CODE.read_bytes())
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", f"{product_id} v{version}: release in run {run_id} (order {order_id})")
+        sha = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "push", "-q", remote, f"HEAD:refs/heads/{product_id}")
+        return sha
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        log.error("product commit for %s v%s not pushed: %s", product_id, version, exc)
+        return None

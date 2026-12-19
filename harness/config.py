@@ -92,7 +92,9 @@ def load_settings(
     if not 1 <= port <= 65535:
         raise ConfigError(f"PORT must be 1-65535, got {port}")
 
-    db_path = Path(merged.get("HARNESS_DB", "data/harness.db"))
+    # In the Sim Hours sandbox, working files go to SIMHOURS_WORKDIR (records and the database).
+    workdir = merged.get("SIMHOURS_WORKDIR", "").strip()
+    db_path = Path(merged.get("HARNESS_DB") or (f"{workdir}/data/harness.db" if workdir else "data/harness.db"))
     try:
         deadline = float(merged.get("DELIVER_DEADLINE_S", "60"))
     except ValueError as exc:
@@ -110,5 +112,5 @@ def load_settings(
         kill_at_start=merged.get("HARNESS_KILL", "0").strip() == "1",
         kill_file=db_path.parent / "KILL",
         deliver_deadline_s=deadline,
-        records_dir=Path(merged.get("RECORDS_DIR", ".").strip() or "."),
+        records_dir=Path(merged.get("RECORDS_DIR", "").strip() or workdir or "."),
     )

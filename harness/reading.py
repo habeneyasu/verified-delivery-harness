@@ -119,6 +119,8 @@ class ModelReader:
         return None
 
     async def _chat(self, prompt: str) -> tuple[str, dict[str, Any]]:
+        if BUDGET.spent_out():
+            raise ValueError(f"model budget spent ({BUDGET.spent:.4f} of {BUDGET.limit} USD); no more calls")
         async with httpx2.AsyncClient(timeout=self.timeout_s) as http:
             for wait in (*self.busy_waits_s, None):
                 r = await http.post(
@@ -137,7 +139,9 @@ class ModelReader:
             r.raise_for_status()
             data = r.json()
             u = data.get("usage") or {}
-            usage = {"prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens")}
+            usage = {"prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"),
+                     **cost_of(self.model, u)}
+            BUDGET.spend(usage.get("cost_usd"))
             return data["choices"][0]["message"]["content"], usage
 
 
@@ -178,6 +182,44 @@ def _json_in(text: str) -> Any:
     return json.loads(m.group(0))
 
 
+def cost_of(model: str, usage: dict[str, Any], env: dict[str, str] | None = None) -> dict[str, Any]:
+    """A call's cost in USD, only from a known source: the provider's own usage.cost, or the operator's
+    MODEL_PRICES ({"model": [usd per 1M input tokens, usd per 1M output tokens]}). Otherwise none."""
+    if isinstance(usage.get("cost"), (int, float)):
+        return {"cost_usd": float(usage["cost"]), "cost_source": "provider"}
+    env = dict(os.environ if env is None else env)
+    try:
+        prices = json.loads(env.get("MODEL_PRICES") or "{}")
+        p_in, p_out = prices[model]
+        cost = (usage.get("prompt_tokens") or 0) * float(p_in) / 1e6 + (usage.get("completion_tokens") or 0) * float(p_out) / 1e6
+    except (KeyError, ValueError, TypeError):
+        return {}
+    return {"cost_usd": round(cost, 8), "cost_source": "MODEL_PRICES"}
+
+
+class Budget:
+    """SIMHOURS_BUDGET_USD (or MODEL_BUDGET_USD): stop calling the model once known costs reach it.
+    Counted per process from the costs we know (cost_of); calls with no known cost are not counted."""
+
+    def __init__(self) -> None:
+        raw = os.environ.get("SIMHOURS_BUDGET_USD") or os.environ.get("MODEL_BUDGET_USD") or ""
+        try:
+            self.limit: float | None = float(raw) if raw else None
+        except ValueError:
+            self.limit = None
+        self.spent = 0.0
+
+    def spend(self, usd: Any) -> None:
+        if isinstance(usd, (int, float)):
+            self.spent += float(usd)
+
+    def spent_out(self) -> bool:
+        return self.limit is not None and self.spent >= self.limit * 0.95  # keep 5% back
+
+
+BUDGET = Budget()
+
+
 PROVIDERS = {  # env key -> (base URL, default model)
     "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
     "OPENROUTER_API_KEY": ("https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
@@ -186,7 +228,8 @@ PROVIDERS = {  # env key -> (base URL, default model)
 
 
 def reader_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = None) -> Reader | None:
-    """The order's model_gateway first (SPEC §9, Q3), then every provider key in the environment as fallbacks.
+    """The order's model_gateway first (SPEC §9, Q3), then the sandbox's model service, then every provider
+    key in the environment as fallbacks.
 
     READER_MODEL overrides the model name of the first reader.
     """
@@ -197,6 +240,10 @@ def reader_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = Non
         key = gateway.get("api_key") or gateway.get("key")
         if base and key:
             readers.append(ModelReader(base, key, gateway.get("model") or "gpt-4.1-mini"))
+    # The Sim Hours sandbox's model service (Final 2): its address and key, never ours.
+    if env.get("SIMHOURS_MODEL_OPENAI_BASE_URL") and env.get("SIMHOURS_MODEL_API_KEY"):
+        readers.append(ModelReader(env["SIMHOURS_MODEL_OPENAI_BASE_URL"], env["SIMHOURS_MODEL_API_KEY"],
+                                   env.get("SIMHOURS_MODEL") or "gpt-4.1-mini"))
     for key_name, (base, model) in PROVIDERS.items():
         if env.get(key_name):
             readers.append(ModelReader(base, env[key_name], model))
@@ -205,3 +252,17 @@ def reader_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = Non
     if env.get("READER_MODEL"):
         readers[0].model = env["READER_MODEL"]
     return readers[0] if len(readers) == 1 else ChainReader(readers)
+
+
+def examiner_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = None) -> Reader | None:
+    """The examiner's model: a different one from the desk's where two are available (the desk uses the
+    first in reader_from's order, the examiner starts from the second). EXAMINER_MODEL renames its first."""
+    env = dict(os.environ if env is None else env)
+    desk = reader_from(gateway, {k: v for k, v in env.items() if k != "READER_MODEL"})
+    if desk is None:
+        return None
+    readers = list(desk.readers) if isinstance(desk, ChainReader) else [desk]
+    readers = readers[1:] + readers[:1]
+    first = ModelReader(readers[0].base_url, readers[0].api_key, env.get("EXAMINER_MODEL") or readers[0].model)
+    rest = readers[1:]
+    return first if not rest else ChainReader([first, *rest])

@@ -30,8 +30,9 @@ from harness.mold import (
     ChangeNotUnderstood, change_mold, change_unknown_mold, discover_mold, discover_unknown_mold, load_mold, mold_path,
     parse_time,
 )
-from harness.reading import reader_from
-from harness.records import BUILD_HARNESS, commit_sha, ledger, release
+from harness.examiner import examine
+from harness.reading import examiner_from, reader_from
+from harness.records import BUILD_HARNESS, commit_sha, ledger, product_commit, release
 from harness.versions import STUB, Versions
 from harness.world import WorldClient, WorldError
 
@@ -229,8 +230,11 @@ class Worker:
 
         await self._state(order, "testing", "gate: offline tests with the mold")
         await self._gate(order, "1", released, sha)
+        await self._state(order, "testing", "gate: examiner checks (guards and cases)")
+        await self._examine(order, "1", mold, model, with_cases=True)
         await self._practice(order, world)
         await self._hold(order)
+        sha = await self._product_commit(order, "1", sha)
 
         await self._state(order, "deploying", "deploy: start v1, check health, switch live")
         port = await self.versions.start(run, pid, "1", oid, str(released), sha, mold["version"])
@@ -261,6 +265,8 @@ class Worker:
 
         await self._state(order, "testing", "gate: offline tests with the new mold")
         await self._gate(order, version, released, sha)
+        await self._examine(order, version, mold, None, with_cases=False)  # guards only: the change goes live fast
+        sha = await self._product_commit(order, version, sha)
 
         await self._state(order, "deploying", f"deploy: start v{version} beside v{live['version']}, then switch")
         port = await self.versions.start(run, pid, version, oid, str(released), sha, mold["version"])
@@ -273,6 +279,32 @@ class Worker:
         release(self.records, pid, version, sha, ext, run, order.get("virtual_now"))
         ledger(self.records, pid, "release", order_id=oid, run_id=run, version=version, commit_sha=sha)
         await self._state(order, "live", f"live: v{version} serving", release=rel)
+
+    async def _product_commit(self, order: dict[str, Any], version: str, sha: str) -> str:
+        """In the sandbox: the product's own commit, pushed to SIMHOURS_GIT_REMOTE; else the harness commit."""
+        own = await asyncio.to_thread(product_commit, self.records, order["product_id"], version, order["run_id"],
+                                      order.get("ext_order_id") or order["order_id"])
+        if own:
+            ledger(self.records, order["product_id"], "product_commit", order_id=order["order_id"],
+                   run_id=order["run_id"], version=version, commit_sha=own, harness_commit=sha)
+        return own or sha
+
+    async def _examine(self, order: dict[str, Any], version: str, mold: dict[str, Any], model: Any,
+                       with_cases: bool) -> None:
+        """The examiner's checks on the release; a guard failure or an unsafe case blocks it."""
+        app = WorldClient(order["world"], "app", connect=self.connect)
+        try:
+            tools = await app.list_tools()
+        except Exception as exc:  # noqa: BLE001 - without the tool list only the unknown-tool check runs
+            log.warning("examiner: could not list the app's tools: %s", exc)
+            tools = []
+        result = await examine(self.records, mold, version, tools, model,
+                               examiner_from(order.get("gateway")) if with_cases else None, with_cases)
+        ledger(self.records, order["product_id"], "checks", order_id=order["order_id"], run_id=order["run_id"],
+               version=version, passed=result["passed"], summary=result["summary"],
+               examiner_model=result["examiner_model"], model_calls=result["model_calls"])
+        if not result["passed"]:
+            raise OrderFailed(f"examiner checks failed for v{version}: {result['summary']}")
 
     # ---- rehearsal (a client with no discovery script, e.g. the contract check) ----------------
 

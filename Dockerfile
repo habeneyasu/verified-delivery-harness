@@ -14,6 +14,9 @@ ENV PYTHONUNBUFFERED=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH=/opt/venv/bin:$PATH
 
+# git: the harness commits each product to its own repository and pushes it (SIMHOURS_GIT_REMOTE).
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Dependencies first: this layer is cached until pyproject.toml or uv.lock change.

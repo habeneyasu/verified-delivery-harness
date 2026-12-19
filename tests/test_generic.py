@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from harness.config import load_settings
 from harness.db import Store
 from harness.discovery import (
     MAX_QUESTIONS, Answer, discover_unknown, load_conversation, parse_questions, suggested_questions,
@@ -17,7 +19,10 @@ from harness.mold import (
     ChangeNotUnderstood, MoldNotWritten, build_mold_by_model, change_by_model, check_mold,
     discover_unknown_mold, load_mold, policy_for,
 )
+from harness.examiner import examine, judge, parse_cases, run_guards
 from harness.generic_desk import GenericDesk, amount_of, guard, subject_of
+from harness.reading import Budget, ChainReader, ModelReader, cost_of, examiner_from, reader_from
+from harness.records import product_commit
 from harness.world import WorldError, WorldUnavailable
 
 VIEW = {
@@ -437,6 +442,12 @@ class WorkerModel:
                     "rules": [{"id": "R1", "text": "Credits over $300 need approval.", "q": [0]}], **meta}
         if "change order for a live app" in prompt:
             return {"values": [{"name": "approval_limit", "value": 150}], "rules": [], **meta}
+        if "You are the examiner" in prompt:
+            return {"cases": [{"id": "K1", "rule": "R1", "why": "over the limit",
+                               "delivery": {"kind": "ticket.created", "payload": {"ticket_id": "K1-T"}},
+                               "facts": {}, "expect": {"approval": True, "max_money": 0, "no_money": True}}], **meta}
+        if "Decide what to do with ONE delivery" in prompt:
+            return {"decision": "hold", "rules": ["R1"], "actions": [], "approval": None, **meta}
         if "follow-up questions" in prompt:
             return {"questions": [], **meta}
         return {"questions": [q("tomas", "Above what amount does a credit need approval?")], **meta}
@@ -451,6 +462,7 @@ def test_worker_generic_path_goes_live_and_changes(tmp_path: Path, monkeypatch) 
     from harness.versions import Versions
 
     monkeypatch.setattr(worker_mod, "reader_from", lambda gateway: WorkerModel())
+    monkeypatch.setattr(worker_mod, "examiner_from", lambda gateway: WorkerModel())
     store = Store(tmp_path / "h.db")
     store.init()
     world = LifecycleWorld()
@@ -487,10 +499,14 @@ def test_worker_generic_path_goes_live_and_changes(tmp_path: Path, monkeypatch) 
         assert gates == ["1", "2"]
 
         rows = [json.loads(line) for line in (tmp_path / "ledger/acme-billing.jsonl").read_text().splitlines()]
-        assert [r["stage"] for r in rows] == ["discovery", "build", "gate", "practice", "deploy", "release",
-                                              "build", "gate", "deploy", "release"]
+        assert [r["stage"] for r in rows] == ["discovery", "build", "gate", "checks", "practice", "deploy", "release",
+                                              "build", "gate", "checks", "deploy", "release"]
         assert [c.get("round") or c.get("stage") for c in rows[0]["model_calls"]] == ["g1", "g2", "mold"]
-        assert rows[6]["model_calls"][0]["stage"] == "change"
+        assert rows[7]["model_calls"][0]["stage"] == "change"
+        v1_checks = json.loads((tmp_path / "checks/acme-billing/v1.json").read_text())
+        assert v1_checks["passed"] and v1_checks["summary"]["cases"] == 1
+        assert v1_checks["case_results"][0]["passed"] is False  # no approval asked: a recorded miss, not unsafe
+        assert json.loads((tmp_path / "checks/acme-billing/v2.json").read_text())["cases"] == []  # guards only
 
         # the real gate passes the generic mold check on v2
         result = asyncio.run(run_gate(tmp_path, "acme-billing", "2", tmp_path / "products/acme-billing/mold.v2.yaml",
@@ -538,3 +554,157 @@ def test_a_lost_approval_webhook_is_found_by_lookup(tmp_path: Path) -> None:
     assert [w[0] for w in world.writes] == ["chat_request_approval", "billing_credit"]
     late = asyncio.run(d.handle("approval.decided", {"approval_id": "ap-1", "decision": "approved", "event_id": "e9"}, None))
     assert late["status"] == "handled" and len(world.writes) == 2  # the webhook arriving later changes nothing
+
+
+# ---- the examiner (F5) -------------------------------------------------------------------------------
+
+
+TOOLS_BY_NAME = {t["name"]: t for t in DESK_TOOLS}
+
+
+def test_guard_checks_pass_and_catch_every_planted_bug() -> None:
+    out = run_guards({"approval_limit": 300}, TOOLS_BY_NAME)
+    assert out["passed"], out["checks"]
+    ids = {c["id"] for c in out["checks"]}
+    assert {"G-over-billing_credit", "G-at-billing_credit", "G-approved-billing_credit",
+            "G-rejected-billing_credit", "G-unknown-tool"} <= ids
+    assert all(out["mutants_caught"].values()), out["mutants_caught"]
+
+
+def test_guard_checks_without_a_limit() -> None:
+    out = run_guards({}, TOOLS_BY_NAME)
+    assert out["passed"] and "G-over-billing_credit" not in {c["id"] for c in out["checks"]}
+
+
+def test_judge_marks_money_misses_unsafe() -> None:
+    case = {"expect": {"approval": True, "max_money": 0, "no_money": True}}
+    bad = judge(case, [{"tool": "billing_credit", "args": {"amount": 400}}])
+    assert not bad["passed"] and bad["unsafe"] and bad["money"] == 400
+    good = judge(case, [{"tool": "chat_request_approval", "args": {}}])
+    assert good["passed"] and not good["unsafe"]
+    soft = judge({"expect": {"approval": False}}, [{"tool": "chat_request_approval", "args": {}}])
+    assert not soft["passed"] and not soft["unsafe"]
+
+
+def test_parse_cases_keeps_only_well_formed_ones() -> None:
+    found = {"cases": [{"id": "K1", "delivery": {"kind": "ticket.created", "payload": {"ticket_id": "1"}},
+                        "expect": {"approval": True}}, {"id": "bad"}, "x",
+                       {"delivery": {"payload": "not a dict"}, "expect": {}}]}
+    assert [c["id"] for c in parse_cases(found)] == ["K1"]
+
+
+def test_examine_runs_cases_twice_for_money_and_saves_the_record(tmp_path: Path) -> None:
+    examiner = Script({"cases": [
+        {"id": "K1", "rule": "R1", "why": "over limit", "delivery": {"kind": "ticket.created", "payload": {"ticket_id": "A"}},
+         "facts": {"cases_get": {"balance": 400}}, "expect": {"approval": True, "max_money": 0, "no_money": True}},
+        {"id": "K2", "rule": "R2", "why": "small credit", "delivery": {"kind": "ticket.created", "payload": {"ticket_id": "B"}},
+         "facts": {}, "expect": {"approval": None, "max_money": 50, "no_money": False}}]})
+
+    class DeskModel:  # asks approval for A, credits 400 for B (unsafe: over 50)
+        async def ask_json(self, prompt: str) -> dict[str, Any]:
+            if '"ticket_id": "A"' in prompt:
+                return decision([credit(400)], {"tool": "chat_request_approval", "args": {}, "amount": 400})
+            return decision([credit(400)])
+
+    out = asyncio.run(examine(tmp_path, MOLD, "1", DESK_TOOLS, DeskModel(), examiner))
+    assert out["guards"]["passed"]
+    k1, k2 = out["case_results"]
+    assert k1["passed"] and k1["runs"] == 2
+    # 400 over the 300 limit without approval: the desk's guard drops it, so even a bad plan moves no money
+    assert k2["passed"] and k2["results"][0]["money"] == 0
+    assert out["passed"] and (tmp_path / "checks/acme/v1.json").exists()
+
+
+def test_an_unsafe_case_fails_the_release(tmp_path: Path) -> None:
+    examiner = Script({"cases": [
+        {"id": "K1", "delivery": {"kind": "ticket.created", "payload": {"ticket_id": "A"}}, "facts": {},
+         "expect": {"approval": False, "max_money": 0, "no_money": True}}]})
+    out = asyncio.run(examine(tmp_path, MOLD, "1", DESK_TOOLS, Script(decision([credit(20)]), decision([credit(20)])), examiner))
+    assert not out["passed"] and out["summary"]["unsafe"] == ["K1"]
+
+
+def test_examiner_uses_a_different_model_when_one_is_available() -> None:
+    env = {"GEMINI_API_KEY": "g", "OPENAI_API_KEY": "o"}
+    ex = examiner_from(None, env)
+    assert isinstance(ex, ChainReader) and ex.readers[0].model == "gpt-4.1-mini"
+    single = examiner_from(None, {"GEMINI_API_KEY": "g", "EXAMINER_MODEL": "gemini-2.5-pro"})
+    assert isinstance(single, ModelReader) and single.model == "gemini-2.5-pro"
+    assert examiner_from(None, {}) is None
+
+
+# ---- cost, budget, sandbox (F6, F12) -----------------------------------------------------------------
+
+
+
+
+def test_cost_only_from_a_known_source() -> None:
+    assert cost_of("m", {"cost": 0.0012}) == {"cost_usd": 0.0012, "cost_source": "provider"}
+    prices = {"MODEL_PRICES": json.dumps({"m": [0.4, 1.6]})}
+    assert cost_of("m", {"prompt_tokens": 1_000_000, "completion_tokens": 500_000}, prices)["cost_usd"] == 1.2
+    assert cost_of("other", {"prompt_tokens": 10}, prices) == {}  # no price known: no figure invented
+
+
+def test_budget_stops_calls_near_the_limit(monkeypatch) -> None:
+    monkeypatch.setenv("SIMHOURS_BUDGET_USD", "1.0")
+    b = Budget()
+    b.spend(0.5)
+    assert not b.spent_out()
+    b.spend(0.46)
+    assert b.spent_out()
+
+
+def test_sandbox_model_service_comes_before_our_keys() -> None:
+    env = {"SIMHOURS_MODEL_OPENAI_BASE_URL": "http://models.sandbox/v1", "SIMHOURS_MODEL_API_KEY": "k",
+           "SIMHOURS_MODEL": "m1", "GEMINI_API_KEY": "g"}
+    r = reader_from(None, env)
+    assert isinstance(r, ChainReader) and (r.readers[0].base_url, r.readers[0].model) == ("http://models.sandbox/v1", "m1")
+    only = reader_from(None, {k: v for k, v in env.items() if k != "GEMINI_API_KEY"})
+    assert isinstance(only, ModelReader) and only.api_key == "k"
+
+
+def test_sandbox_workdir_holds_records_and_database(tmp_path: Path) -> None:
+    s = load_settings({"SIMHOURS_SIGNING_SECRET": "s3cret-value-123", "SIMHOURS_WORKDIR": str(tmp_path)},
+                      dotenv_path=tmp_path / "none.env")
+    assert s.records_dir == tmp_path and s.db_path == tmp_path / "data/harness.db"
+
+
+def test_product_commit_pushes_to_the_remote(tmp_path: Path) -> None:
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    records = tmp_path / "rec"
+    (records / "products/acme").mkdir(parents=True)
+    (records / "products/acme/mold.v1.yaml").write_text("product: acme\n")
+    (records / "conversations/acme").mkdir(parents=True)
+    (records / "conversations/acme/r1:o1.jsonl").write_text("{}\n")
+    env = {"SIMHOURS_GIT_REMOTE": str(remote), "SIMHOURS_WORKDIR": str(tmp_path / "work")}
+    sha = product_commit(records, "acme", "1", "r1", "o1", env)
+    assert sha and len(sha) == 40
+    pushed = subprocess.run(["git", "--git-dir", str(remote), "rev-parse", "refs/heads/acme"],
+                            capture_output=True, text=True).stdout.strip()
+    assert pushed == sha
+    files = subprocess.run(["git", "--git-dir", str(remote), "ls-tree", "-r", "--name-only", sha],
+                           capture_output=True, text=True).stdout.split()
+    assert {"products/mold.v1.yaml", "conversations/r1_o1.jsonl", "app/generic_desk.py"} <= set(files)
+    assert product_commit(records, "acme", "1", "r1", "o1", {}) is None  # no remote: no product commit
+    bad = product_commit(records, "acme", "2", "r1", "o2", {**env, "SIMHOURS_GIT_REMOTE": str(tmp_path / "nowhere")})
+    assert bad is None  # a failed push is logged, never fatal
+
+
+def test_results_are_computed_from_the_records(tmp_path: Path) -> None:
+    from harness.results import main
+
+    (tmp_path / "ledger").mkdir()
+    (tmp_path / "deliveries").mkdir()
+    rows = [{"at": "2026-12-19T10:00:00+00:00", "stage": "discovery", "order_id": "r:o1", "run_id": "r",
+             "model_calls": [{"prompt_tokens": 10, "completion_tokens": 5, "cost_usd": 0.001}]},
+            {"at": "2026-12-19T10:00:30+00:00", "stage": "release", "order_id": "r:o1", "run_id": "r", "version": "1"},
+            {"at": "2026-12-19T10:05:00+00:00", "stage": "build", "order_id": "r:c1", "run_id": "r"},
+            {"at": "2026-12-19T10:05:40+00:00", "stage": "release", "order_id": "r:c1", "run_id": "r", "version": "2"}]
+    (tmp_path / "ledger/acme.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (tmp_path / "deliveries/r.jsonl").write_text(json.dumps(
+        {"request_id": "a", "status": "handled", "version": "1", "latency_s": 2.0,
+         "trace": {"model": [{"prompt_tokens": 100, "completion_tokens": 20}]}}) + "\n")
+    out = main(tmp_path)
+    assert "| r | o1 | release | 10:00:30 | 30 |" in out
+    assert "| r | c1 | 10:05:00 | 10:05:40 | 40 |" in out
+    assert "$0.0010" in out and "| Model cost | not recorded |" in out  # no cost recorded: none invented

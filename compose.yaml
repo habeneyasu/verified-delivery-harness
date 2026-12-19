@@ -1,5 +1,5 @@
 # First time on a machine (else Docker creates them as root):
-#   mkdir -p data conversations products deliveries ledger gate && touch RELEASES.md
+#   mkdir -p data conversations products deliveries ledger gate checks && touch RELEASES.md
 # Run the harness locally:            COMMIT_SHA=$(git rev-parse HEAD) docker compose up --build -d
 # Run it with the public tunnel too:  COMMIT_SHA=$(git rev-parse HEAD) docker compose --profile tunnel up --build -d
 # Logs:                               docker compose logs -f
@@ -26,6 +26,7 @@ services:
       - ./deliveries:/app/deliveries     # one line per delivery, with its trace
       - ./ledger:/app/ledger             # one line per stage
       - ./gate:/app/gate                 # gate results per version
+      - ./checks:/app/checks             # examiner checks per version (guards, cases, planted bugs)
       - ./RELEASES.md:/app/RELEASES.md   # release rows (touch it first: a missing file becomes a folder)
       - ./harness:/app/harness:ro        # product code: app versions started later load edits without a rebuild
     restart: unless-stopped
