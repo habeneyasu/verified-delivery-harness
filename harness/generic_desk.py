@@ -90,7 +90,9 @@ or the decision:
   the rules say), and the ticket's status (where a status tool exists), unless a rule says otherwise.
 - Use only ids and amounts found in the delivery or read from the systems; compute amounts as the rules say.
   Before a write that names a channel, customer, subscription or other record, read it first if a read tool
-  can give its exact name or id (a record may be keyed by customer, not by order).
+  can give its exact name or id (a record may be keyed by customer, not by order). Related records often
+  share a number under another prefix: if a subscription id is unknown, try the one built from the ticket's
+  order id (order LRO-3 -> subscription LRS-3) with the read tool, and write only with an id a read confirmed.
 - Write each tool's args exactly as its schema says, in its units: "minor units" means cents (12.50 -> 1250).
 - If the rules do not cover the case or facts are missing, do what the rules say for that
   (ask, or hand to a person) and move no money.
@@ -274,8 +276,17 @@ class GenericDesk:
             error = str(exc)[:300]
             log.warning("%s: approval request refused (%s); the model tries once more", subject, error)
         step = plan["approval"]
+        channel = str((step.get("args") or {}).get("channel") or "")
+        if "channel_unknown" in error and channel.startswith("#"):  # people write "#office-orders"; tools may want the bare name
+            bare = {**plan, "approval": {**step, "args": {**step["args"], "channel": channel.lstrip("#")}}}
+            try:
+                return await self._request_approval(subject, bare, policy, "approval-bare")
+            except WorldUnavailable:
+                raise
+            except WorldError as exc:
+                error = str(exc)[:300]
         refused = {"tool": step["tool"], "args": step["args"],
-                   "result": {"error": error, "note": "this write was refused; read the right name or id and correct it"}}
+                   "result": {"error": error, "note": "this write was refused; read the right name or id and correct it (a channel may need its bare name, without #)"}}
         again, calls, reads = await self._plan(kind, payload, virtual_now, policy, tools, [*reads, refused])
         await asyncio.to_thread(self.store.save_reading, self.run_id, subject, {"_model": calls, "reads": reads})
         if again is not None:

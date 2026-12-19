@@ -814,7 +814,7 @@ class PickyChannel(DeskWorld):
 def test_a_refused_approval_request_is_corrected_once_then_held(tmp_path: Path) -> None:
     ask = lambda ch: {"tool": "chat_request_approval", "args": {"channel": ch, "text": "OK?"}, "amount": 400}  # noqa: E731
     world = PickyChannel()
-    model = Script(decision([credit(400)], ask("#office-orders")), decision([credit(400)], ask("office-orders")))
+    model = Script(decision([credit(400)], ask("#orders")), decision([credit(400)], ask("office-orders")))
     r = asyncio.run(desk(tmp_path, world, model).handle("ticket.created", {"ticket_id": "C-9"}, "2026-12-18T10:00:00Z"))
     assert r["status"] == "deferred" and [w[0] for w in world.writes] == ["chat_request_approval"]
     assert "channel_unknown" in model.prompts[1]  # the model saw the refusal
@@ -831,3 +831,11 @@ def test_a_re_sent_ticket_that_asked_for_approval_never_moves_money_without_one(
     d.store.approval_create("r1", "C-5", {"decision": "credit"}, 2)  # the first attempt asked for one
     r = asyncio.run(d.handle("ticket.created", {"ticket_id": "C-5"}, "2026-12-18T10:00:00Z"))
     assert [w[0] for w in world.writes] == ["cases_reply"] and "held" in r["summary"]  # the credit was dropped
+
+
+def test_a_refused_channel_is_retried_without_the_hash(tmp_path: Path) -> None:
+    ask = {"tool": "chat_request_approval", "args": {"channel": "#office-orders", "text": "OK?"}, "amount": 400}
+    world = PickyChannel()
+    model = Script(decision([credit(400)], ask))
+    r = asyncio.run(desk(tmp_path, world, model).handle("ticket.created", {"ticket_id": "C-8"}, "2026-12-18T10:00:00Z"))
+    assert r["status"] == "deferred" and world.writes[0][1]["channel"] == "office-orders" and len(model.prompts) == 1
