@@ -40,9 +40,11 @@ CONTRACT_VERSION = "1"
 HARNESS_NAME = "verified-delivery-harness"
 HARNESS_VERSION = "0.1.0"
 REPO_URL = "https://github.com/habeneyasu/verified-delivery-harness"
-# Wednesday: the refund desk is written by Claude Code under a person's direction (SPEC §2).
+# The harness and both desks are written by Claude Code under a person's direction (README, CLAIMS).
 HARNESSES = ["claude-code (directed by a person)"]
-MODELS = ["gemini (reading step; order's model_gateway when offered)"]
+# Models, in order of use: the order's model_gateway, the sandbox's SIMHOURS_MODEL_*, then our own keys.
+MODELS = ["order model_gateway (when offered)", "SIMHOURS_MODEL_* (sandbox)", "gemini-2.5-flash",
+          "google/gemini-2.5-flash (OpenRouter)", "gpt-4.1-mini"]
 
 DELIVERY_LEASE_S = 150.0  # longer than the 120 s Halden deadline; a crashed claim frees itself
 WAIT_POLL_S = 0.2
