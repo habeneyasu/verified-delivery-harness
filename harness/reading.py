@@ -131,6 +131,7 @@ class ModelReader:
                         "temperature": 0,
                         "messages": [{"role": "user", "content": prompt}],
                         "response_format": {"type": "json_object"},
+                        **({"usage": {"include": True}} if "openrouter.ai" in self.base_url else {}),  # usage.cost
                     },
                 )
                 if wait is None or not (r.status_code == 429 or r.status_code >= 500):
@@ -245,10 +246,17 @@ def reader_from(gateway: dict[str, Any] | None, env: dict[str, str] | None = Non
     if env.get("SIMHOURS_MODEL_OPENAI_BASE_URL") and env.get("SIMHOURS_MODEL_API_KEY"):
         readers.append(ModelReader(env["SIMHOURS_MODEL_OPENAI_BASE_URL"], env["SIMHOURS_MODEL_API_KEY"],
                                    env.get("SIMHOURS_MODEL") or "gpt-4.1-mini"))
+    keyed = []
     for key_name, (base, model) in PROVIDERS.items():
         key = env.get(key_name.split("#")[0])  # "#lite": the same key, a second model with its own rate limit
+        if key_name == "OPENAI_API_KEY" and env.get("OPENAI_BASE_URL"):  # an OpenAI-compatible service, e.g. OpenRouter
+            base = env["OPENAI_BASE_URL"]
+            model = env.get("OPENAI_MODEL") or (f"openai/{model}" if "openrouter.ai" in base else model)
         if key:
-            readers.append(ModelReader(base, key, model))
+            keyed.append((key_name.split("#")[0], ModelReader(base, key, model)))
+    first = env.get("PREFER_KEY")  # e.g. a paid key ahead of free-tier ones that hit rate limits
+    keyed.sort(key=lambda kr: kr[0] != first)
+    readers += [r for _, r in keyed]
     if not readers:
         return None
     if env.get("READER_MODEL"):

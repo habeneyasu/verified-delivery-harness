@@ -777,3 +777,12 @@ def test_topics_round_asks_about_what_people_named(tmp_path: Path) -> None:
 def test_gemini_lite_is_a_fallback_with_the_same_key() -> None:
     r = reader_from(None, {"GEMINI_API_KEY": "g"})
     assert isinstance(r, ChainReader) and [x.model for x in r.readers] == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+
+def test_openai_key_can_go_to_openrouter_and_come_first() -> None:
+    env = {"GEMINI_API_KEY": "g", "OPENAI_API_KEY": "o", "OPENAI_BASE_URL": "https://openrouter.ai/api/v1",
+           "PREFER_KEY": "OPENAI_API_KEY"}
+    r = reader_from(None, env)
+    assert [(x.base_url, x.model) for x in r.readers][0] == ("https://openrouter.ai/api/v1", "openai/gpt-4.1-mini")
+    assert [x.model for x in r.readers][1:] == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    assert examiner_from(None, env).readers[0].model == "gemini-2.5-flash"  # the examiner uses another provider
