@@ -274,8 +274,17 @@ class GenericDesk:
             error = str(exc)[:300]
             log.warning("%s: approval request refused (%s); the model tries once more", subject, error)
         step = plan["approval"]
+        channel = str((step.get("args") or {}).get("channel") or "")
+        if "channel_unknown" in error and channel.startswith("#"):  # people write "#office-orders"; tools may want the bare name
+            bare = {**plan, "approval": {**step, "args": {**step["args"], "channel": channel.lstrip("#")}}}
+            try:
+                return await self._request_approval(subject, bare, policy, "approval-bare")
+            except WorldUnavailable:
+                raise
+            except WorldError as exc:
+                error = str(exc)[:300]
         refused = {"tool": step["tool"], "args": step["args"],
-                   "result": {"error": error, "note": "this write was refused; read the right name or id and correct it"}}
+                   "result": {"error": error, "note": "this write was refused; read the right name or id and correct it (a channel may need its bare name, without #)"}}
         again, calls, reads = await self._plan(kind, payload, virtual_now, policy, tools, [*reads, refused])
         await asyncio.to_thread(self.store.save_reading, self.run_id, subject, {"_model": calls, "reads": reads})
         if again is not None:
